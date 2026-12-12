@@ -240,6 +240,29 @@ HALIUM_17 by itself.
 
 ## 5. Traps (each one cost time)
 
+- **Android had no sound: Sailfish's PulseAudio refuses its audio HAL** ("Denied access to client with
+  invalid authentication data" in the journal at Android's start). PulseAudio admits its own user or its
+  cookie; the HAL runs as audioserver/audio. ATV's HAL connects once (`std::call_once`), so one refusal
+  leaves Android without outputs for the whole run (`dumpsys media.audio_policy`: no speaker output,
+  only Telephony Tx), and YouTube's player didn't start. 1.6.3-9 tried a second PulseAudio socket
+  with `auth-group=audio`: it worked, but only where the host has a group with Android's number
+  (hybris), so 1.6.3-10 does it Jolla's way instead: a bridge in the session (services/
+  audio_manager.py), running as the user, listens on `$XDG_RUNTIME_DIR/cella/pulse` (mounted as
+  `/run/xdg/pulse/native`), takes only peers with gid 1005 (SO_PEERCRED), and passes each to
+  PulseAudio as its own connection. It rewrites only the client's first two packets
+  (tools.cella.PulseHandshake): AUTH loses the SHM/memfd flags (PulseAudio would offer shared memory
+  to its own user, which can't cross into the container), SET_CLIENT_NAME gets the bridge's
+  application.process.id/user and binary "cella". sfos/pulse/xpolicy-cella.conf puts that in the
+  `player` group; PulseAudio reads it at its start (restart pulseaudio.service, or reboot).
+  Check: `pactl list clients` shows binary "cella", user defaultuser; the sink input has
+  policy.group "player". If PulseAudio restarts while Android runs, ATV's HAL doesn't reconnect
+  (call_once): restart Android. Jolla's AAS (JP26): host bridge appsupportaudio as defaultuser,
+  libresource, per-output streams (primary, deep buffer, VoIP…) sorted into groups by name.
+- **Android's own volume quieted everything** (5 of 15 while Sailfish's was at its top: the keys only
+  reach Sailfish). Guest build 15 sets config_useFixedVolume in the device overlay.
+- **A root-side change needs the container manager restarted.** waydroid-container.service is a
+  daemon: until 1.6.3-9 an upgrade left it on the old code (lxc.py ignored the new socket). The spec now
+  try-restarts it on upgrade, which stops Android once.
 - **Jolla's lxc-attach 6.0.6 drops the last argument** of the attached command. cella's `attach_argv()`
   copes. In manual calls, end with a throwaway argument (`… getprop sys.boot_completed x`).
 - **Never let the container use the host's plain `/dev/binder`.** The first existing puddlejumper node
