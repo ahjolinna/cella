@@ -11,8 +11,10 @@ from contextlib import suppress
 from tools.interfaces import IUserMonitor
 from tools.interfaces import IPlatform
 from gi.repository import GLib
+import dbus
 
 stopping = False
+bus_signals = []
 
 
 def start(args, session, unlocked_cb=None):
@@ -158,6 +160,8 @@ def start(args, session, unlocked_cb=None):
         if platformService:
             for namespace, key, value in tools.cella.unlock_settings(auto_adb):
                 platformService.settingsPutString(namespace, key, value)
+            unlocked[0] = True
+            apply_rotation(platformService)
 
         if auto_adb:
             with suppress(RuntimeError):
@@ -183,9 +187,34 @@ def start(args, session, unlocked_cb=None):
                 appInfo = platformService.getAppInfo(packageName)
                 updateDesktopFile(appInfo)
 
+    def apply_rotation(platformService):
+        # Sailfish's orientation lock decides whether Android turns with the sensor.
+        if not platformService.getprop(tools.cella.ROTATION_PROP, ""):
+            return  # an image that can't tell lipstick its rotation
+        lock = tools.cella.orientation_lock()
+        for namespace, key, value in tools.cella.rotation_settings(lock):
+            platformService.settingsPutString(namespace, key, value)
+        logging.info("Android's rotation follows the orientation lock: %s", lock)
+
+    def dconfChanged(prefix, paths, tag):
+        if not unlocked[0] or not tools.cella.dconf_change_covers(
+                tools.cella.ORIENTATION_LOCK_KEY, str(prefix), [str(p) for p in paths]):
+            return
+        platformService = IPlatform.get_service(args)
+        if platformService:
+            apply_rotation(platformService)
+
     def service_thread():
         while not stopping:
             IUserMonitor.add_service(args, userUnlocked, packageStateChanged)
+
+    # Android's user unlocked: settings can be written.
+    unlocked = [False]
+    try:
+        bus_signals.append(dbus.SessionBus().add_signal_receiver(
+            dconfChanged, signal_name="Notify", dbus_interface="ca.desrt.dconf.Writer"))
+    except dbus.DBusException as err:
+        logging.info("Not following the orientation lock: %s", err)
 
     global stopping
     stopping = False
@@ -196,6 +225,8 @@ def start(args, session, unlocked_cb=None):
 def stop(args):
     global stopping
     stopping = True
+    while bus_signals:
+        bus_signals.pop().remove()
     try:
         if args.userMonitorLoop:
             args.userMonitorLoop.quit()

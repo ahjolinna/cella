@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- cella's keyless input method: Android's text fields get the Sailfish OS
+     keyboard (tools/services/keyboard_manager.py on the host). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="cella.keyboard">
+    <application android:label="@string/app_name" android:allowBackup="false">
+        <service android:name=".BridgeService"
+            android:label="@string/ime_name"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/method" />
+        </service>
+    </application>
+</manifest>

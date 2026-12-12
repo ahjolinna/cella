@@ -60,7 +60,107 @@ def boot_props(sailfish=None):
 
 # Namespaces of IPlatform.settingsPutString (lineageos.waydroid.Platform).
 SETTINGS_SECURE = 0
+SETTINGS_SYSTEM = 1
 SETTINGS_GLOBAL = 2
+
+# Sailfish OS's orientation lock (Settings > Display), read by lipstick.
+ORIENTATION_LOCK_KEY = "/lipstick/orientationLock"
+# A lock as Android's user_rotation. Android's ROTATION_90 is the device turned
+# counter-clockwise, which lipstick calls Landscape (RightUp).
+LOCKED_ROTATIONS = {
+    "portrait": "0",
+    "landscape": "1",
+    "portrait-inverted": "2",
+    "landscape-inverted": "3",
+}
+# Set by the guest's WayDroidService once it follows the rotation; the
+# hwcomposer then reports it to lipstick. An image without it leaves lipstick's
+# status bar upright under a turned app, so cella leaves rotation alone there.
+ROTATION_PROP = "waydroid.display_rotation"
+
+
+def rotation_settings(lock):
+    """Android's rotation settings for Sailfish's orientation lock, as (namespace, key, value).
+
+    "dynamic" (the default) or anything unknown lets Android turn with the sensor,
+    as lipstick does. Apps that ask for an orientation get it either way.
+    """
+    rotation = LOCKED_ROTATIONS.get(lock)
+    if rotation is None:
+        return [(SETTINGS_SYSTEM, "accelerometer_rotation", "1")]
+    return [(SETTINGS_SYSTEM, "accelerometer_rotation", "0"),
+            (SETTINGS_SYSTEM, "user_rotation", rotation)]
+
+
+def orientation_lock(read=None):
+    """Sailfish's orientation lock: "dynamic", "portrait", "landscape", ..."""
+    if read is None:
+        read = _dconf_read
+    value = parse_gvariant(read(ORIENTATION_LOCK_KEY))
+    return value if isinstance(value, str) and value else "dynamic"
+
+
+# The Sailfish OS keyboard for Android (tools/services/keyboard_manager.py, sfos/keyboard).
+# Qt::InputMethodHint bits the keyboard app sends (Maliit passes Qt's hints on).
+IMH_HIDDEN_TEXT = 0x1
+IMH_SENSITIVE_DATA = 0x2
+IMH_NO_AUTO_UPPERCASE = 0x4
+IMH_NO_PREDICTIVE_TEXT = 0x40
+IMH_MULTI_LINE = 0x400
+IMH_DIGITS_ONLY = 0x10000
+IMH_FORMATTED_NUMBERS_ONLY = 0x20000
+IMH_DIALABLE_CHARACTERS_ONLY = 0x100000
+IMH_EMAIL_CHARACTERS_ONLY = 0x200000
+IMH_URL_CHARACTERS_ONLY = 0x400000
+IMH_EXCLUSIVE_INPUT_MASK = 0xffff0000
+# Maliit::TextContentType
+CONTENT_FREE_TEXT, CONTENT_NUMBER, CONTENT_PHONE_NUMBER, CONTENT_EMAIL, CONTENT_URL = range(5)
+
+
+def keyboard_content_type(hints):
+    """Maliit's content type for Qt input method hints (what Qt's Maliit input context sends)."""
+    exclusive = hints & IMH_EXCLUSIVE_INPUT_MASK
+    if exclusive in (IMH_DIGITS_ONLY, IMH_FORMATTED_NUMBERS_ONLY):
+        return CONTENT_NUMBER
+    return {IMH_DIALABLE_CHARACTERS_ONLY: CONTENT_PHONE_NUMBER,
+            IMH_EMAIL_CHARACTERS_ONLY: CONTENT_EMAIL,
+            IMH_URL_CHARACTERS_ONLY: CONTENT_URL}.get(exclusive, CONTENT_FREE_TEXT)
+
+
+def keyboard_widget_info(hints, enter_key_type, text, cursor, anchor):
+    """maliit-server's updateWidgetInformation state for a focused Android text field."""
+    return {
+        "focusState": True,
+        "surroundingText": text,
+        "cursorPosition": cursor,
+        "anchorPosition": anchor,
+        "hasSelection": cursor != anchor,
+        "contentType": keyboard_content_type(hints),
+        "autocapitalizationEnabled": not hints & IMH_NO_AUTO_UPPERCASE,
+        "hiddenText": bool(hints & IMH_HIDDEN_TEXT),
+        "predictionEnabled": not hints & IMH_NO_PREDICTIVE_TEXT,
+        "maliit-inputmethod-hints": hints,
+        "enterKeyType": enter_key_type,
+        "toolbarId": 0,
+    }
+
+
+def keyboard_angle(rotation):
+    """Maliit's app orientation for Android's display rotation.
+
+    Maliit wants the angle from the screen's primary orientation (QScreen::angleBetween), and
+    ROTATION_90 is Qt's Landscape (see LOCKED_ROTATIONS): 90 degrees per step.
+    """
+    return (int(rotation) % 4) * 90
+
+
+def dconf_change_covers(key, prefix, paths):
+    """Whether dconf's Notify(prefix, paths) changed key: the key itself or a directory above it."""
+    for path in paths or [""]:
+        changed = prefix + path
+        if changed == key or (changed.endswith("/") and key.startswith(changed)):
+            return True
+    return False
 
 
 def unlock_settings(auto_adb):
@@ -79,11 +179,18 @@ BUNDLED_APPS = {
     # screen edge for its own gestures. OneBack's floating button is Back
     # (sfos/oneback).
     "dev.local.oneback": "oneback.apk",
+    # Android's text fields get the Sailfish OS keyboard (sfos/keyboard).
+    "cella.keyboard": "keyboard.apk",
 }
 # Accessibility services to turn on when cella installs their package. Only
 # then: a service the user switched off later stays off.
 BUNDLED_SERVICES = {
     "dev.local.oneback": "dev.local.oneback/dev.local.oneback.BackService",
+}
+# Input methods to switch to when cella installs their package. Only then: one the user
+# changed later stays changed, and Android's own keyboard stays enabled as the fallback.
+BUNDLED_IMES = {
+    "cella.keyboard": "cella.keyboard/.BridgeService",
 }
 
 

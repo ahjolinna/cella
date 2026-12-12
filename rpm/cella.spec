@@ -1,9 +1,10 @@
 # cella for Sailfish OS (hybris devices). Replaces Chum's waydroid, waydroid-settings and
 # waydroid-gbinder-config-hybris: cella keeps Waydroid's container, unit, bus name and paths.
-# Build with rpm/build-rpm.sh (needs sfos/oneback/build.sh to have made the OneBack APK first).
+# Build with rpm/build-rpm.sh (needs sfos/oneback/build.sh and sfos/keyboard/build.sh to have
+# made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    7
+Release:    8
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -11,6 +12,8 @@ Source0:    %{name}-%{version}.tar.gz
 # Built by sfos/oneback/build.sh from OneBack 1.7 (MIT) with sfos/oneback/tablet-landscape.patch.
 Source1:    oneback.apk
 Source2:    oneback-LICENSE
+# Built by sfos/keyboard/build.sh: cella's own keyless input method for the Sailfish OS keyboard.
+Source3:    keyboard.apk
 BuildRequires: make
 BuildRequires: python3-base
 Requires:   lxc
@@ -82,6 +85,7 @@ install -D -m 644 sfos/settings/cella.json %{buildroot}%{_datadir}/jolla-setting
 install -D -m 644 sfos/settings/pages/cella.qml %{buildroot}%{_datadir}/jolla-settings/pages/cella/cella.qml
 install -D -m 644 %{SOURCE1} %{buildroot}%{_datadir}/%{name}/apps/oneback.apk
 install -D -m 644 %{SOURCE2} %{buildroot}%{_datadir}/licenses/%{name}-oneback/LICENSE
+install -D -m 644 %{SOURCE3} %{buildroot}%{_datadir}/%{name}/apps/keyboard.apk
 
 %post
 systemctl daemon-reload || :
@@ -124,6 +128,7 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %config %{_sysconfdir}/modules-load.d/cella.conf
 %dir %{_datadir}/%{name}
 %dir %{_datadir}/%{name}/apps
+%{_datadir}/%{name}/apps/keyboard.apk
 %dir /home/waydroid
 %{_localstatedir}/lib/waydroid
 
@@ -132,6 +137,15 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sat Dec 12 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-8
+- Android's text fields use the Sailfish OS keyboard. cella.keyboard, a keyless Android input
+  method, reports the focused field to the session, which opens the keyboard through
+  maliit-server and passes its text and keys back. The keyboard's paste key pastes the Sailfish
+  clipboard. Without a session Android falls back to its own keyboard.
+- Android turns with the device: Sailfish's orientation lock (Settings > Display) sets Android's
+  auto-rotate or its fixed rotation, at unlock and when the lock changes. Only with a guest image
+  that reports its rotation to lipstick (waydroid.display_rotation).
+
 * Sat Dec 12 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-7
 - A session that ended without stopping Android (killed or crashed) left the container running,
   usually frozen, and every later start was refused with "Already tracking a session": Settings'

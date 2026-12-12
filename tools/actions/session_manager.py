@@ -228,6 +228,7 @@ def start(args, unlocked_cb=None, background=True):
     services.user_manager.start(args, session, on_unlocked)
     services.clipboard_manager.start(args)
     services.notification_manager.start(args, session)
+    services.keyboard_manager.start(args)
     service(args, mainloop)
 
 def wait_ready(timeout=90):
@@ -261,6 +262,7 @@ def do_stop(args, looper):
     services.user_manager.stop(args)
     services.clipboard_manager.stop(args)
     services.notification_manager.stop(args)
+    services.keyboard_manager.stop(args)
     looper.quit()
 
 def stop(args):

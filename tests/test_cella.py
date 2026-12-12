@@ -59,6 +59,69 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(cella.unlock_settings(True), [(cella.SETTINGS_GLOBAL, "adb_enabled", "1")])
         self.assertEqual(cella.unlock_settings(False), [(cella.SETTINGS_GLOBAL, "adb_enabled", "0")])
 
+    def test_rotation_follows_the_orientation_lock(self):
+        system = cella.SETTINGS_SYSTEM
+        self.assertEqual(cella.rotation_settings("dynamic"), [(system, "accelerometer_rotation", "1")])
+        self.assertEqual(cella.rotation_settings("something-new"), [(system, "accelerometer_rotation", "1")])
+        self.assertEqual(cella.rotation_settings("portrait"),
+                         [(system, "accelerometer_rotation", "0"), (system, "user_rotation", "0")])
+        self.assertEqual(cella.rotation_settings("landscape"),
+                         [(system, "accelerometer_rotation", "0"), (system, "user_rotation", "1")])
+        self.assertEqual(cella.rotation_settings("portrait-inverted")[1], (system, "user_rotation", "2"))
+        self.assertEqual(cella.rotation_settings("landscape-inverted")[1], (system, "user_rotation", "3"))
+
+    def test_orientation_lock(self):
+        read = lambda value: (lambda key: value if key == cella.ORIENTATION_LOCK_KEY else "")
+        self.assertEqual(cella.orientation_lock(read("")), "dynamic")
+        self.assertEqual(cella.orientation_lock(read("'landscape'\n")), "landscape")
+        self.assertEqual(cella.orientation_lock(read("''")), "dynamic")
+        self.assertEqual(cella.orientation_lock(read("true")), "dynamic")
+
+    def test_dconf_change_covers(self):
+        key = "/lipstick/orientationLock"
+        self.assertTrue(cella.dconf_change_covers(key, "/lipstick/orientationLock", [""]))
+        self.assertTrue(cella.dconf_change_covers(key, "/lipstick/", ["orientationLock", "other"]))
+        self.assertTrue(cella.dconf_change_covers(key, "/lipstick/", [""]))
+        self.assertTrue(cella.dconf_change_covers(key, "/", ["lipstick/"]))
+        self.assertTrue(cella.dconf_change_covers(key, "/lipstick/orientationLock", []))
+        self.assertFalse(cella.dconf_change_covers(key, "/lipstick/", ["orientationLockOld"]))
+        self.assertFalse(cella.dconf_change_covers(key, "/apps/cella/", ["notifications"]))
+        self.assertFalse(cella.dconf_change_covers(key, "/lipstick/orientationLock2", [""]))
+
+    def test_keyboard_content_type(self):
+        self.assertEqual(cella.keyboard_content_type(0), cella.CONTENT_FREE_TEXT)
+        self.assertEqual(cella.keyboard_content_type(cella.IMH_NO_AUTO_UPPERCASE), cella.CONTENT_FREE_TEXT)
+        self.assertEqual(cella.keyboard_content_type(cella.IMH_DIGITS_ONLY | 0x44), cella.CONTENT_NUMBER)
+        self.assertEqual(cella.keyboard_content_type(cella.IMH_FORMATTED_NUMBERS_ONLY), cella.CONTENT_NUMBER)
+        self.assertEqual(cella.keyboard_content_type(cella.IMH_DIALABLE_CHARACTERS_ONLY), cella.CONTENT_PHONE_NUMBER)
+        self.assertEqual(cella.keyboard_content_type(cella.IMH_EMAIL_CHARACTERS_ONLY | 0x4), cella.CONTENT_EMAIL)
+        self.assertEqual(cella.keyboard_content_type(cella.IMH_URL_CHARACTERS_ONLY), cella.CONTENT_URL)
+
+    def test_keyboard_widget_info(self):
+        info = cella.keyboard_widget_info(cella.IMH_HIDDEN_TEXT | cella.IMH_NO_PREDICTIVE_TEXT
+                                          | cella.IMH_NO_AUTO_UPPERCASE, 2, "", 0, 0)
+        self.assertTrue(info["focusState"])
+        self.assertTrue(info["hiddenText"])
+        self.assertFalse(info["predictionEnabled"])
+        self.assertFalse(info["autocapitalizationEnabled"])
+        self.assertFalse(info["hasSelection"])
+        self.assertEqual(info["enterKeyType"], 2)
+        info = cella.keyboard_widget_info(0, 0, "Hello world", 11, 6)
+        self.assertEqual((info["surroundingText"], info["cursorPosition"], info["anchorPosition"]),
+                         ("Hello world", 11, 6))
+        self.assertTrue(info["hasSelection"])
+        self.assertTrue(info["predictionEnabled"])
+        self.assertTrue(info["autocapitalizationEnabled"])
+        self.assertEqual(info["contentType"], cella.CONTENT_FREE_TEXT)
+
+    def test_keyboard_angle(self):
+        self.assertEqual([cella.keyboard_angle(r) for r in range(4)], [0, 90, 180, 270])
+
+    def test_bundled_ime(self):
+        for package, ime in cella.BUNDLED_IMES.items():
+            self.assertIn(package, cella.BUNDLED_APPS)
+            self.assertTrue(ime.startswith(package + "/"))
+
     def test_bundled_apps(self):
         for package, apk in cella.BUNDLED_APPS.items():
             self.assertTrue(cella.valid_package(package))

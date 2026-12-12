@@ -244,6 +244,10 @@ class DbusContainerManager(dbus.service.Object):
                 run(["/system/bin/settings", "put", "secure", "enabled_accessibility_services",
                      tools.cella.with_service(enabled, service)])
                 run(["/system/bin/settings", "put", "secure", "accessibility_enabled", "1"])
+            ime = tools.cella.BUNDLED_IMES.get(package)
+            if ime:
+                run(["/system/bin/ime", "enable", ime])
+                run(["/system/bin/ime", "set", ime])
         tools.actions.store_manager.after_unlock(self.args, run)
 
     @helpers.logging.log_exceptions

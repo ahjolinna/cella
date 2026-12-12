@@ -132,5 +132,9 @@ dmypy.json
 .pyre/
 /sfos/oneback/build/
 /sfos/oneback/oneback.keystore
+/sfos/keyboard/build/
+/sfos/keyboard/keyboard.keystore
 /rpm/out/
+/sfos/waydroid-sensors/out/
 !/rpm/cella.spec
+!/sfos/waydroid-sensors/waydroid-sensors.spec
