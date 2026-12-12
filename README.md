@@ -39,7 +39,7 @@ Install with `sudo make install`. `cella` is the command. `waydroid` is a symlin
 
 ## Sailfish OS
 
-Tested on a hybris tablet (Galaxy Tab S6 Lite 2022, Sailfish OS 5.3 on an Android 17 vendor). cella detects Sailfish by `/etc/sailfish-release`.
+Tested on a hybris tablet (Galaxy Tab S6 Lite 2022, Sailfish OS 5.3 on an Android 17 vendor). cella detects Sailfish by `/etc/sailfish-release`. For whoever works on cella next, `sfos/HANDOVER.md` covers its state, how to build, deploy and debug it, the traps and the open items.
 
 - One full-screen window per app. On Sailfish the guest gets `persist.waydroid.multi_windows=false` and `persist.waydroid.no_background_subsurface=true`. Lipstick sizes a window's touch area from its buffer and ignores `wp_viewport`, so Waydroid's 1×1 background buffer got no touch. With the app's buffer on the toplevel, touch works, and the app switcher shows the live window as its cover.
 - Desktop files get `X-apkd-packageName=waydroid.<package>` (the window's app id, which is how lipstick matches a launcher icon to a window) and `[X-Sailjail] Sandboxing=Disabled`.
