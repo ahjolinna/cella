@@ -260,6 +260,21 @@ HALIUM_17 by itself.
   libresource, per-output streams (primary, deep buffer, VoIP…) sorted into groups by name.
 - **Android's own volume quieted everything** (5 of 15 while Sailfish's was at its top: the keys only
   reach Sailfish). Guest build 15 sets config_useFixedVolume in the device overlay.
+- **Games stutter and stall on this 4 GB tablet: it is memory.** Angry Birds 2 alone was ~1.2 GB (half
+  in zram); Android ~1.3 GB after boot (system_server 258 MB PSS), Sailfish ~0.45 GB. Android's mixer had
+  no underruns: the gaps came from the bridge/PulseAudio waiting on swap, the ANRs ("Waited 5000ms for
+  FocusEvent") from stalled main threads. Measure with smaps_rollup (Pss+SwapPss), not RSS: RSS counts
+  ~60-80 MB of shared zygote pages per app. Done:
+  - ro.boot.audio.nominal_latency_ms=42 (1.6.3-11; ATV default 21). The HAL rounds Android's buffer up to
+    a power of two frames: 42 ms = 2048, 43+ = 4096 (85 ms). PulseAudio keeps ~that much buffered.
+    Jolla (JP26) buffers its default output 40 ms, deep buffer 80, fast 10, VoIP 20.
+  - lmkd as Jolla's (1.6.3-12): use_minfree_levels=false (PSI works in the container: "Using psi monitors"),
+    critical_upgrade=true, upgrade/downgrade_pressure 40/60, kill_heaviest_task=false. cella's
+    waydroid.prop is loaded last by init, so it overrides system.prop's ro.lmk.*.
+  - Image (device/waydroid/waydroid 0003, vendor/lineage 0001): no Bluetooth (HAL, manifest entry,
+    feature withdrawn by cella_unavailable_features.xml), AudioFX, Seedvault (backup transport back to
+    AOSP's), WaydroidUpdater. Changes PRODUCT_PACKAGES: the next guest build reruns the Soong analysis.
+  - Not changed: Dalvik heap (waydroid-init sets it from RAM at boot: 256m/512m here, Jolla 128m/256m).
 - **A root-side change needs the container manager restarted.** waydroid-container.service is a
   daemon: until 1.6.3-9 an upgrade left it on the old code (lxc.py ignored the new socket). The spec now
   try-restarts it on upgrade, which stops Android once.
