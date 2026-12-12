@@ -9,6 +9,7 @@ package is the image work in a later phase.
 import glob
 import os
 import re
+import struct
 import zipfile
 
 # Trebuchet, the Lineage setup wizard, and Jelly. Names that are absent on a
@@ -173,6 +174,181 @@ def unlock_settings(auto_adb):
 
 
 # APKs cella installs when the user is unlocked and the package is missing.
+# Android's audio services (audioserver, the audio HAL) run with this primary group, AID_AUDIO.
+# Apps never do: each runs with a group of its own.
+ANDROID_AUDIO_GID = 1005
+# What the PulseAudio bridge calls its client (application.process.binary): Sailfish's audio
+# policy places it by that (sfos/pulse/xpolicy-cella.conf).
+PULSE_BRIDGE_BINARY = "cella"
+
+
+def pulse_bridge_socket(xdg_runtime_dir):
+    """The bridge's socket, which the container mounts as Android's PulseAudio socket."""
+    return os.path.join(xdg_runtime_dir, "cella", "pulse")
+
+
+def pulse_host_socket(session):
+    """The host socket to mount for Android: the bridge's when the session opened it, else
+    PulseAudio's own (which refuses Android's audio services on Sailfish OS)."""
+    if session.get("pulse_bridge") == "true":
+        return pulse_bridge_socket(session["xdg_runtime_dir"])
+    return os.path.join(session["pulse_runtime_path"], "native")
+
+
+def pulse_bridge_identity(pid, user):
+    """The process properties the bridge gives Android's PulseAudio client: its own."""
+    return {"application.process.id": str(pid),
+            "application.process.user": user,
+            "application.process.binary": PULSE_BRIDGE_BINARY}
+
+
+# PulseAudio's native protocol (pulsecore/pstream.c, tagstruct.c, native-common.h; pulse/internal.h).
+# A packet is a descriptor (length, channel, offset high and low, flags: big-endian) and a payload;
+# control packets, on channel 0xffffffff, carry a tagstruct: typed values, each after a tag byte.
+PA_DESCRIPTOR = struct.Struct(">5I")
+PA_CONTROL_CHANNEL = 0xFFFFFFFF
+PA_FRAME_SIZE_MAX = 16 * 1024 * 1024
+PA_COMMAND_AUTH = 8
+PA_COMMAND_SET_CLIENT_NAME = 9
+PA_PROTOCOL_VERSION_MASK = 0x0000FFFF
+PA_PROTOCOL_FLAG_SHM = 0x80000000
+PA_PROTOCOL_FLAG_MEMFD = 0x40000000
+PA_NATIVE_COOKIE_LENGTH = 256
+
+
+def pulse_next_packet(buf):
+    """(packet, rest) when buf starts with a whole packet, else (None, buf)."""
+    if len(buf) < PA_DESCRIPTOR.size:
+        return None, buf
+    length = PA_DESCRIPTOR.unpack_from(buf)[0]
+    if length > PA_FRAME_SIZE_MAX:
+        raise ValueError("PulseAudio packet of %d bytes" % length)
+    end = PA_DESCRIPTOR.size + length
+    if len(buf) < end:
+        return None, buf
+    return bytes(buf[:end]), buf[end:]
+
+
+class _PulseTags:
+    """Reads a tagstruct. Anything malformed raises ValueError."""
+
+    def __init__(self, data):
+        self.data = data
+        self.pos = 0
+
+    def _tag(self, tag):
+        if self.data[self.pos:self.pos + 1] != tag:
+            raise ValueError("PulseAudio tag %r expected at %d" % (tag, self.pos))
+        self.pos += 1
+
+    def _u32(self):
+        if self.pos + 4 > len(self.data):
+            raise ValueError("PulseAudio tagstruct ends early")
+        value = struct.unpack_from(">I", self.data, self.pos)[0]
+        self.pos += 4
+        return value
+
+    def u32(self):
+        self._tag(b"L")
+        return self._u32()
+
+    def string(self):
+        if self.data[self.pos:self.pos + 1] == b"N":
+            self.pos += 1
+            return None
+        self._tag(b"t")
+        end = self.data.index(b"\0", self.pos)
+        value = self.data[self.pos:end].decode("utf-8")
+        self.pos = end + 1
+        return value
+
+    def arbitrary(self, length=None):
+        self._tag(b"x")
+        size = self._u32()
+        if (length is not None and size != length) or self.pos + size > len(self.data):
+            raise ValueError("PulseAudio data of %d bytes" % size)
+        value = self.data[self.pos:self.pos + size]
+        self.pos += size
+        return value
+
+    def proplist(self):
+        self._tag(b"P")
+        props = []
+        while True:
+            key = self.string()
+            if key is None:
+                return props
+            size = self.u32()
+            props.append((key, self.arbitrary(size)))
+
+    def end(self):
+        if self.pos != len(self.data):
+            raise ValueError("PulseAudio tagstruct has %d bytes left" % (len(self.data) - self.pos))
+
+
+def _pulse_u32(value):
+    return b"L" + struct.pack(">I", value)
+
+
+def _pulse_string(value):
+    return b"t" + value.encode("utf-8") + b"\0"
+
+
+def _pulse_arbitrary(data):
+    return b"x" + struct.pack(">I", len(data)) + data
+
+
+def _pulse_proplist(props):
+    return (b"P" + b"".join(_pulse_string(key) + _pulse_u32(len(value)) + _pulse_arbitrary(value)
+                            for key, value in props) + b"N")
+
+
+class PulseHandshake:
+    """The client's opening packets, as the bridge passes them on to PulseAudio.
+
+    AUTH loses the shared-memory and memfd flags: PulseAudio offers shared memory to clients of
+    its own user, which the bridge now is, and Android's side of it can't be shared across the
+    container. SET_CLIENT_NAME's process properties become the bridge's: Sailfish's audio policy
+    ties rules and resources to the client's process, and Android's pid means nothing on the host
+    (or another process there). Anything else first, or a protocol too old for properties, is
+    refused (ValueError)."""
+
+    def __init__(self, identity):
+        self.identity = identity
+        self.step = 0
+
+    @property
+    def done(self):
+        return self.step == 2
+
+    def rewrite(self, packet):
+        _, channel, offset_hi, offset_lo, flags = PA_DESCRIPTOR.unpack_from(packet)
+        if (channel, offset_hi, offset_lo, flags) != (PA_CONTROL_CHANNEL, 0, 0, 0):
+            raise ValueError("PulseAudio handshake: not a control packet")
+        tags = _PulseTags(packet[PA_DESCRIPTOR.size:])
+        command, tag = tags.u32(), tags.u32()
+        if self.step == 0:
+            if command != PA_COMMAND_AUTH:
+                raise ValueError("PulseAudio handshake: command %d before AUTH" % command)
+            version = tags.u32()
+            cookie = tags.arbitrary(PA_NATIVE_COOKIE_LENGTH)
+            tags.end()
+            if (version & PA_PROTOCOL_VERSION_MASK) < 13:
+                raise ValueError("PulseAudio protocol %d" % (version & PA_PROTOCOL_VERSION_MASK))
+            version &= ~(PA_PROTOCOL_FLAG_SHM | PA_PROTOCOL_FLAG_MEMFD) & 0xFFFFFFFF
+            body = _pulse_u32(command) + _pulse_u32(tag) + _pulse_u32(version) + _pulse_arbitrary(cookie)
+        else:
+            if command != PA_COMMAND_SET_CLIENT_NAME:
+                raise ValueError("PulseAudio handshake: command %d before SET_CLIENT_NAME" % command)
+            props = tags.proplist()
+            tags.end()
+            props = [(key, value) for key, value in props if key not in self.identity]
+            props += [(key, value.encode("utf-8") + b"\0") for key, value in self.identity.items()]
+            body = _pulse_u32(command) + _pulse_u32(tag) + _pulse_proplist(props)
+        self.step += 1
+        return PA_DESCRIPTOR.pack(len(body), PA_CONTROL_CHANNEL, 0, 0, 0) + body
+
+
 BUNDLED_APPS_DIR = "/usr/share/cella/apps"
 BUNDLED_APPS = {
     # The app's window hides the navigation bar, and Sailfish OS keeps every

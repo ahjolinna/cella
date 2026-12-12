@@ -15,6 +15,42 @@ cella = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cella)
 
 
+
+def pulse_packet(payload):
+    return cella.PA_DESCRIPTOR.pack(len(payload), cella.PA_CONTROL_CHANNEL, 0, 0, 0) + payload
+
+
+def pulse_auth(version, tag=1):
+    return pulse_packet(cella._pulse_u32(cella.PA_COMMAND_AUTH) + cella._pulse_u32(tag)
+                        + cella._pulse_u32(version) + cella._pulse_arbitrary(bytes(range(256))))
+
+
+def pulse_client_name(props, tag=2):
+    return pulse_packet(cella._pulse_u32(cella.PA_COMMAND_SET_CLIENT_NAME) + cella._pulse_u32(tag)
+                        + cella._pulse_proplist(props))
+
+
+def load_audio_manager():
+    """services/audio_manager.py on its own, its `tools.cella` being the copy loaded above."""
+    import sys
+    tools = types.ModuleType("tools")
+    tools.cella = cella
+    saved = {name: sys.modules.get(name) for name in ("tools", "tools.cella")}
+    sys.modules.update({"tools": tools, "tools.cella": cella})
+    try:
+        path = _PATH.parent / "services" / "audio_manager.py"
+        spec = importlib.util.spec_from_file_location("cella_audio_manager", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
 class PolicyTest(unittest.TestCase):
     def test_vendor_defaults(self):
         self.assertEqual(cella.vendor_for_arch("x86_64"), "MAINLINE")
@@ -121,6 +157,112 @@ class PolicyTest(unittest.TestCase):
         for package, ime in cella.BUNDLED_IMES.items():
             self.assertIn(package, cella.BUNDLED_APPS)
             self.assertTrue(ime.startswith(package + "/"))
+
+    def test_pulse_host_socket(self):
+        session = {"xdg_runtime_dir": "/run/user/100000", "pulse_runtime_path": "/run/user/100000/pulse"}
+        self.assertEqual(cella.pulse_host_socket(session), "/run/user/100000/pulse/native")
+        session["pulse_bridge"] = "true"
+        self.assertEqual(cella.pulse_host_socket(session), "/run/user/100000/cella/pulse")
+
+    def test_pulse_next_packet(self):
+        packet = pulse_packet(b"Labcd")
+        self.assertEqual(cella.pulse_next_packet(packet[:7]), (None, packet[:7]))
+        self.assertEqual(cella.pulse_next_packet(packet[:-1]), (None, packet[:-1]))
+        self.assertEqual(cella.pulse_next_packet(packet + b"xy"), (packet, b"xy"))
+        with self.assertRaises(ValueError):
+            cella.pulse_next_packet(cella.PA_DESCRIPTOR.pack(cella.PA_FRAME_SIZE_MAX + 1, 0, 0, 0, 0))
+
+    def test_pulse_handshake(self):
+        identity = cella.pulse_bridge_identity(4321, "defaultuser")
+        handshake = cella.PulseHandshake(identity)
+        auth = pulse_auth(35 | cella.PA_PROTOCOL_FLAG_SHM | cella.PA_PROTOCOL_FLAG_MEMFD)
+        out = handshake.rewrite(auth)
+        self.assertEqual(len(out), len(auth))
+        tags = cella._PulseTags(out[cella.PA_DESCRIPTOR.size:])
+        self.assertEqual((tags.u32(), tags.u32(), tags.u32()), (cella.PA_COMMAND_AUTH, 1, 35))
+        self.assertEqual(tags.arbitrary(256), bytes(range(256)))
+        self.assertFalse(handshake.done)
+        out = handshake.rewrite(pulse_client_name([("application.name", b"Waydroid\0"),
+                                                   ("application.process.id", b"248\0"),
+                                                   ("application.process.binary", b"hal\0")]))
+        self.assertTrue(handshake.done)
+        self.assertEqual(cella.PA_DESCRIPTOR.unpack_from(out)[0], len(out) - cella.PA_DESCRIPTOR.size)
+        tags = cella._PulseTags(out[cella.PA_DESCRIPTOR.size:])
+        self.assertEqual((tags.u32(), tags.u32()), (cella.PA_COMMAND_SET_CLIENT_NAME, 2))
+        props = dict(tags.proplist())
+        tags.end()
+        self.assertEqual(props, {"application.name": b"Waydroid\0",
+                                 "application.process.id": b"4321\0",
+                                 "application.process.user": b"defaultuser\0",
+                                 "application.process.binary": b"cella\0"})
+
+    def test_pulse_handshake_refuses(self):
+        identity = cella.pulse_bridge_identity(1, "u")
+        broken = (pulse_client_name([]),                                   # not AUTH first
+                  pulse_auth(12),                                          # no properties yet
+                  pulse_auth(35)[:-1],                                     # cookie cut short
+                  cella.PA_DESCRIPTOR.pack(5, 7, 0, 0, 0) + b"L\0\0\0\x08")  # not a control packet
+        for packet in broken:
+            with self.assertRaises(ValueError):
+                cella.PulseHandshake(identity).rewrite(packet)
+        handshake = cella.PulseHandshake(identity)
+        handshake.rewrite(pulse_auth(35))
+        with self.assertRaises(ValueError):  # AUTH again
+            handshake.rewrite(pulse_auth(35))
+        handshake = cella.PulseHandshake(identity)
+        handshake.rewrite(pulse_auth(35))
+        with self.assertRaises(ValueError):  # a key without its value
+            handshake.rewrite(pulse_packet(b"L\0\0\0\x09L\0\0\0\x02Ptkey\0N"))
+
+    def test_pulse_bridge_passes_through(self):
+        import os
+        import socket
+        import threading
+        audio_manager = load_audio_manager()
+        identity = cella.pulse_bridge_identity(4321, "defaultuser")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "native")
+            pulse = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            pulse.bind(path)
+            pulse.listen(1)
+            got = {}
+
+            def fake_pulse():
+                conn, _ = pulse.accept()
+                buf = b""
+                while len(buf) < 4096 and not buf.endswith(b"after"):
+                    data = conn.recv(4096)
+                    if not data:
+                        break
+                    buf += data
+                got["up"] = buf
+                conn.sendall(b"reply")
+                conn.close()
+
+            server = threading.Thread(target=fake_pulse)
+            server.start()
+            android, bridge_end = socket.socketpair()
+            bridge = threading.Thread(target=audio_manager._bridge,
+                                      args=(bridge_end, path, identity, 248))
+            bridge.start()
+            auth, name = pulse_auth(35 | cella.PA_PROTOCOL_FLAG_SHM), pulse_client_name([])
+            android.sendall(auth[:10])
+            android.sendall(auth[10:] + name + b"after")
+            down = b""
+            while True:
+                data = android.recv(4096)
+                if not data:
+                    break
+                down += data
+            server.join(5)
+            bridge.join(5)
+            android.close()
+            pulse.close()
+        handshake = cella.PulseHandshake(identity)
+        expected = handshake.rewrite(auth) + handshake.rewrite(name) + b"after"
+        self.assertEqual(got["up"], expected)
+        self.assertEqual(down, b"reply")
+        self.assertFalse(bridge.is_alive())
 
     def test_bundled_apps(self):
         for package, apk in cella.BUNDLED_APPS.items():

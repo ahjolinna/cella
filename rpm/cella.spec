@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    8
+Release:    10
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -81,6 +81,7 @@ for unit in cella-session.service cella-boot.service cella-launch@.service; do
 done
 install -d %{buildroot}%{_prefix}/lib/systemd/user/post-user-session.target.wants
 ln -s ../cella-boot.service %{buildroot}%{_prefix}/lib/systemd/user/post-user-session.target.wants/
+install -D -m 644 sfos/pulse/xpolicy-cella.conf %{buildroot}%{_sysconfdir}/pulse/xpolicy.conf.d/cella.conf
 install -D -m 644 sfos/settings/cella.json %{buildroot}%{_datadir}/jolla-settings/entries/cella.json
 install -D -m 644 sfos/settings/pages/cella.qml %{buildroot}%{_datadir}/jolla-settings/pages/cella/cella.qml
 install -D -m 644 %{SOURCE1} %{buildroot}%{_datadir}/%{name}/apps/oneback.apk
@@ -92,6 +93,11 @@ systemctl daemon-reload || :
 systemctl-user daemon-reload >/dev/null 2>&1 || :
 # No config rewrite here: cella has no upgrade command. The container manager rewrites the LXC
 # config and base props itself at the next container start when other tools wrote them.
+# An upgrade: the container manager is a running daemon and keeps the old code until it
+# restarts, as Debian's waydroid package does. This stops Android, which ends its session.
+if [ $1 -ge 2 ]; then
+    systemctl try-restart waydroid-container.service >/dev/null 2>&1 || :
+fi
 
 %preun
 if [ $1 -eq 0 ]; then
@@ -109,6 +115,7 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_bindir}/waydroid
 %{_prefix}/lib/waydroid
 %{_unitdir}/waydroid-container.service
+%config %{_sysconfdir}/pulse/xpolicy.conf.d/cella.conf
 %{_datadir}/dbus-1/system.d/id.waydro.Container.conf
 %{_datadir}/dbus-1/system-services/id.waydro.Container.service
 %{_datadir}/polkit-1/actions/id.waydro.Container.policy
@@ -137,6 +144,23 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sat Dec 12 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-10
+- Android's sound goes through a bridge in the session, which runs as the user, as Jolla's
+  Android support does; it replaces 1.6.3-9's extra PulseAudio socket, which relied on the host
+  having a group with Android's audio group number. The bridge takes connections only from
+  Android's audio services (their group as the kernel reports it) and passes them to PulseAudio as
+  its own client, with shared memory off and its own process properties.
+- A Sailfish audio policy rule (/etc/pulse/xpolicy.conf.d/cella.conf) puts Android's stream in the
+  player group, like other media players. PulseAudio reads it when it starts.
+
+* Sat Dec 12 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-9
+- Android has sound. Sailfish OS's PulseAudio refused Android's audio services, which run as
+  another user without its cookie, so Android had no audio output and YouTube's player didn't
+  start. The session opens a PulseAudio socket of its own that admits only group audio, which
+  Android's audio services run with and its apps don't, and mounts it into the container.
+- An upgrade restarts the container manager (and so Android), which otherwise ran the old code
+  until the next boot.
+
 * Sat Dec 12 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-8
 - Android's text fields use the Sailfish OS keyboard. cella.keyboard, a keyless Android input
   method, reports the focused field to the session, which opens the keyboard through

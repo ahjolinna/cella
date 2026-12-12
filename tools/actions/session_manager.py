@@ -208,6 +208,8 @@ def start(args, unlocked_cb=None, background=True):
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, sigint_handler, None)
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, sigint_handler, None)
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, sigusr_handler, None)
+    # Before Start: the container's mounts are made from the session.
+    services.audio_manager.start(args, session)
     try:
         tools.helpers.ipc.DBusContainerService().Start(session)
     except dbus.DBusException as e:
@@ -216,6 +218,7 @@ def start(args, unlocked_cb=None, background=True):
             logging.error(e.get_dbus_message().splitlines()[-1])
         else:
             logging.error("WayDroid container is not listening")
+        services.audio_manager.stop(args)
         # Non-zero, so cella-session.service shows the failure.
         sys.exit(1)
 
@@ -263,6 +266,7 @@ def do_stop(args, looper):
     services.clipboard_manager.stop(args)
     services.notification_manager.stop(args)
     services.keyboard_manager.stop(args)
+    services.audio_manager.stop(args)
     looper.quit()
 
 def stop(args):

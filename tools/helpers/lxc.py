@@ -13,6 +13,7 @@ import time
 import platform
 import shlex
 import gbinder
+import tools.cella
 import tools.config
 import tools.helpers.run
 from contextlib import suppress
@@ -217,8 +218,9 @@ def generate_session_lxc_config(args, session):
     if not make_entry(wayland_host_socket, wayland_container_socket[1:]):
         raise OSError("Failed to bind Wayland socket")
 
-    # Make sure PULSE_RUNTIME_DIR exists
-    pulse_host_socket = os.path.join(session["pulse_runtime_path"], "native")
+    # Make sure PULSE_RUNTIME_DIR exists. Android's audio services get the session's PulseAudio
+    # bridge when it opened one (services/audio_manager.py): Sailfish's PulseAudio refuses them.
+    pulse_host_socket = tools.cella.pulse_host_socket(session)
     pulse_container_socket = os.path.join(tools.config.defaults["container_pulse_runtime_path"], "native")
     make_entry(pulse_host_socket, pulse_container_socket[1:])
 
