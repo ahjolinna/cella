@@ -1,0 +1,101 @@
+From 1d307d5200cf116a34fdd44e1fd43f40db7b081e Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:00:35 +0200
+Subject: [PATCH] hwcomposer: find the task of a VRI layer through the task
+ table
+
+Android 14 and later draw a window into a buffer layer that the app's
+ViewRootImpl names "VRI-<package>/<title>#<n>", and nothing adds the "TID:"
+prefix the layer splitter looks for. Every layer was a raw name, so
+single-window mode never found a task, never opened a window, and with
+waydroid.open_windows at 0 Android suspended the container after its
+screen timeout. Sailfish OS uses single-window mode only: its compositor
+ignores wp_viewport, so subsurface windows get no touch.
+
+Resolve such a layer through the task table WayDroidService's task events
+fill: the package's focused task, else its newest. The rest (close-pending
+marks, the launcher blacklist) works as with TID names.
+---
+ hwcomposer/modes/waydroid_mode.cpp | 52 +++++++++++++++++++++++++++++-
+ 1 file changed, 51 insertions(+), 1 deletion(-)
+
+diff --git a/hwcomposer/modes/waydroid_mode.cpp b/hwcomposer/modes/waydroid_mode.cpp
+index 6e79cde..b5bd1ec 100644
+--- a/hwcomposer/modes/waydroid_mode.cpp
++++ b/hwcomposer/modes/waydroid_mode.cpp
+@@ -27,6 +27,9 @@
+ 
+ #include <cutils/properties.h>
+ 
++#include <cstdlib>
++#include <mutex>
++
+ void clear_open_windows(waydroid_hwc_composer_device_1 *pdev) {
+     pdev->display->windows.clear();
+ }
+@@ -115,6 +118,50 @@ layer_info split_layer_names_helper::split_layer_name(const std::string &layer_n
+     }
+ }
+ 
++/* Android 14 and later draw a window into a buffer layer that the app's
++ * ViewRootImpl names "VRI-<package>/<title>#<n>", and nothing adds the "TID:"
++ * prefix to it (that patch names only the window's container). Without a TID
++ * layer, single-window mode, which Sailfish OS uses, never opened a window.
++ * Look the package up in the task table that WayDroidService's task events
++ * fill: its focused task, else its newest. The rest (close-pending marks, the
++ * launcher blacklist) then works as with TID names. */
++static bool resolve_vri_layer_name(waydroid_hwc_composer_device_1 *pdev, const std::string &layer_name,
++                                   layer_info *out) {
++    if (layer_name.compare(0, 4, "VRI-") != 0)
++        return false;
++    const auto slash_pos = layer_name.find('/', 4);
++    if (slash_pos == std::string::npos || slash_pos == 4)
++        return false;
++    const auto hash_pos = layer_name.find('#', slash_pos);
++    const std::string app = layer_name.substr(4, slash_pos - 4);
++
++    std::scoped_lock lock(pdev->display->windowsMutex);
++    const std::string *best = nullptr;
++    bool best_focused = false;
++    long best_id = -1;
++    for (const auto &[tid, task] : pdev->display->tasks) {
++        if (task.appID != app)
++            continue;
++        const long id = strtol(tid.c_str(), nullptr, 10);
++        if (!best || (task.focused && !best_focused) || (task.focused == best_focused && id > best_id)) {
++            best = &tid;
++            best_focused = task.focused;
++            best_id = id;
++        }
++    }
++    if (!best)
++        return false;
++
++    *out = {
++            LayerSplitType::TID,
++            app,
++            *best,
++            layer_name.substr(slash_pos + 1, hash_pos == std::string::npos ? std::string::npos
++                                                                           : hash_pos - slash_pos - 1)
++    };
++    return true;
++}
++
+ void split_layer_names_helper::setup(waydroid_hwc_composer_device_1 *pdev, const hwc_layer_1 *layers, size_t count_of_layers) {
+     layer_infos.reserve(count_of_layers);
+     for (size_t l = 0; l < count_of_layers; l++) {
+@@ -127,7 +174,10 @@ void split_layer_names_helper::setup(waydroid_hwc_composer_device_1 *pdev, const
+                 return pdev->display->layer_names[l];
+             }
+         }();
+-        layer_infos.push_back(split_layer_name(name));
++        layer_info info = split_layer_name(name);
++        if (info.type == LayerSplitType::RawName)
++            resolve_vri_layer_name(pdev, name, &info);
++        layer_infos.push_back(std::move(info));
+     }
+ }
+ 
+-- 
+2.56.1
+

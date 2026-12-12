@@ -1,0 +1,50 @@
+From 014bcbc79b4c979a91885cc63c7a3e3902d8c159 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 19:15:08 +0200
+Subject: [PATCH] WayDroidService: keep the package monitor in a field
+
+PackageMonitor's callback holds the monitor only through a WeakReference,
+and with no package-restart receiver nothing else does. The monitor was a
+local, so it was collected soon after boot and installs, updates and
+removals never reached the host's IUserMonitor: no launcher entries for
+newly installed apps.
+---
+ services/java/id/waydro/server/WayDroidService.java | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/services/java/id/waydro/server/WayDroidService.java b/services/java/id/waydro/server/WayDroidService.java
+index 24fc0a7..ff96e51 100644
+--- a/services/java/id/waydro/server/WayDroidService.java
++++ b/services/java/id/waydro/server/WayDroidService.java
+@@ -115,6 +115,10 @@ public class WayDroidService extends SystemService {
+     private Context mContext;
+     private PackageManager mPm = null;
+     private UserMonitor mUM = null;
++    // PackageMonitor's callback holds the monitor only weakly (and on Android 17 no receiver
++    // holds it), so a monitor kept in a local was collected and package changes stopped reaching
++    // the host: keep it here.
++    private PackageMonitor mPackageMonitor;
+     private Hardware mWaydroidHardware = null;
+     private Notifications mWaydroidNotifications = null;
+     private NotificationManager mNotificationManager = null;
+@@ -407,7 +411,7 @@ public class WayDroidService extends SystemService {
+     }
+ 
+     private void registerPackageMonitor() {
+-        PackageMonitor monitor = new PackageMonitor() {
++        mPackageMonitor = new PackageMonitor() {
+             @Override
+             public void onPackageAdded(String packageName, int uid) {
+                 if (mUM != null) {
+@@ -435,7 +439,7 @@ public class WayDroidService extends SystemService {
+             }
+         };
+ 
+-        monitor.register(mContext, BackgroundThread.getHandler().getLooper(), UserHandle.ALL, true);
++        mPackageMonitor.register(mContext, BackgroundThread.getHandler().getLooper(), UserHandle.ALL, true);
+     }
+ 
+     private static long idCounter = 0;
+-- 
+2.56.1
+

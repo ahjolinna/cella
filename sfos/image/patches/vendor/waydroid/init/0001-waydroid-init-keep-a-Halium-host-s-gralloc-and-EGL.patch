@@ -1,0 +1,126 @@
+From 579d178a3805feed56f8e35e1c38c6a6583d8d1a Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:08:07 +0200
+Subject: [PATCH] waydroid-init: keep a Halium host's gralloc and EGL
+
+On a Halium host (Waydroid's HALIUM_* vendor types, cella) the host tools bind
+the host's /vendor at /vendor_extra and set ro.hardware.egl, .gralloc and
+.vulkan for its GPU drivers. waydroid-init replaced them with what it found
+on the DRM render node (software rendering on a Qualcomm tablet) and would
+have stopped the gralloc 2.0 service that loads the host's module.
+
+When ro.hardware.gralloc names a gralloc module in /vendor_extra, keep the
+host's graphics props and the gralloc 2.0 service.
+---
+ waydroid-init/main.cpp | 75 ++++++++++++++++++++++++++----------------
+ 1 file changed, 47 insertions(+), 28 deletions(-)
+
+diff --git a/waydroid-init/main.cpp b/waydroid-init/main.cpp
+index 14f86c4..8c7f037 100644
+--- a/waydroid-init/main.cpp
++++ b/waydroid-init/main.cpp
+@@ -35,6 +35,15 @@ inline static void stopService(const string &service) {
+     base::SetProperty("ctl.stop", service);
+ }
+ 
++// A Halium host (Waydroid's HALIUM_* vendor types, cella) binds its own /vendor at /vendor_extra,
++// where libhardware also looks, and sets ro.hardware.egl, .gralloc and .vulkan for its GPU
++// drivers. Its gralloc is then a HAL module there, served by the gralloc 2.0 service.
++static bool isHaliumGralloc(const string &gralloc) {
++    if (gralloc.empty() || gralloc == "default") return false;
++    return filesystem::exists("/vendor_extra/lib64/hw/gralloc." + gralloc + ".so") ||
++           filesystem::exists("/vendor_extra/lib/hw/gralloc." + gralloc + ".so");
++}
++
+ inline static void startService(const string &service) {
+     base::SetProperty("ctl.start", service);
+ }
+@@ -73,40 +82,47 @@ int main(int argc, char **argv) {
+         settings.updateSetting("ro.waydroid.unsupported_nvidia_kmd", "1");
+     }
+ 
+-    settings.updateSetting("ro.hardware.egl",     gpuUtils.driverInfo.eglImpl);
+-    settings.updateSetting("ro.hardware.gralloc", gpuUtils.getGralloc());
++    const bool halium = isHaliumGralloc(base::GetProperty("ro.hardware.gralloc", ""));
+ 
+-    if (gpuUtils.driverInfo.vkDriverName.has_value()) {
+-        settings.updateSetting("ro.hardware.vulkan", gpuUtils.driverInfo.vkDriverName.value());
++    if (halium) {
++        Log::info("Halium host: keeping its gralloc {} and EGL {}",
++                  base::GetProperty("ro.hardware.gralloc", ""), base::GetProperty("ro.hardware.egl", ""));
+     } else {
+-        Log::info("Vulkan support is missing");
+-        settings.updateSetting("ro.hardware.vulkan", "");
+-
+-        Utils::createBindMount(EMPTY_PERMISSION_XML, "/vendor/etc/permissions/android.hardware.vulkan.level.xml", MS_RDONLY);
+-        Utils::createBindMount(EMPTY_PERMISSION_XML, "/vendor/etc/permissions/android.hardware.vulkan.version.xml", MS_RDONLY);
+-        Utils::createBindMount(EMPTY_PERMISSION_XML, "/vendor/etc/permissions/android.hardware.vulkan.compute.xml", MS_RDONLY);
+-    }
++        settings.updateSetting("ro.hardware.egl",     gpuUtils.driverInfo.eglImpl);
++        settings.updateSetting("ro.hardware.gralloc", gpuUtils.getGralloc());
+ 
+-    if (gpuUtils.driverInfo.driverName == "default") {
+-        // Only default gralloc is supported when using software rendering
+-        settings.updateSetting("ro.hardware.gralloc", "default");
+-    } else {
+-        // Configure c2.ffmpeg
+-        if (gpuUtils.driverInfo.driverName == "vmwgfx") {
+-            settings.updateSetting("media.sf.hwaccel", "0");
+-            settings.updateSetting("debug.ffmpeg-codec2.hwaccel.drm", "0");
+-            settings.updateSetting("debug.ffmpeg-codec2.pixel_format", "RGB_565");
+-        } else if (settings.getSetting("ro.hardware.gralloc") == "minigbm_gbm_mesa") {
+-            settings.updateSetting("media.sf.hwaccel", "1");
+-            settings.updateSetting("debug.ffmpeg-codec2.hwaccel.drm", "1");
+-            settings.updateSetting("debug.ffmpeg-codec2.pixel_format", "RGBX_8888");
++        if (gpuUtils.driverInfo.vkDriverName.has_value()) {
++            settings.updateSetting("ro.hardware.vulkan", gpuUtils.driverInfo.vkDriverName.value());
+         } else {
+-            settings.updateSetting("media.sf.hwaccel", "1");
+-            settings.updateSetting("debug.ffmpeg-codec2.hwaccel.drm", "1");
+-            settings.updateSetting("debug.ffmpeg-codec2.pixel_format", "YUV_420");
++            Log::info("Vulkan support is missing");
++            settings.updateSetting("ro.hardware.vulkan", "");
++
++            Utils::createBindMount(EMPTY_PERMISSION_XML, "/vendor/etc/permissions/android.hardware.vulkan.level.xml", MS_RDONLY);
++            Utils::createBindMount(EMPTY_PERMISSION_XML, "/vendor/etc/permissions/android.hardware.vulkan.version.xml", MS_RDONLY);
++            Utils::createBindMount(EMPTY_PERMISSION_XML, "/vendor/etc/permissions/android.hardware.vulkan.compute.xml", MS_RDONLY);
+         }
+ 
+-        settings.updateSetting("ro.waydroid.hwcodecs", HWCodecs(renderNode).getAvailHWCodecs());
++        if (gpuUtils.driverInfo.driverName == "default") {
++            // Only default gralloc is supported when using software rendering
++            settings.updateSetting("ro.hardware.gralloc", "default");
++        } else {
++            // Configure c2.ffmpeg
++            if (gpuUtils.driverInfo.driverName == "vmwgfx") {
++                settings.updateSetting("media.sf.hwaccel", "0");
++                settings.updateSetting("debug.ffmpeg-codec2.hwaccel.drm", "0");
++                settings.updateSetting("debug.ffmpeg-codec2.pixel_format", "RGB_565");
++            } else if (settings.getSetting("ro.hardware.gralloc") == "minigbm_gbm_mesa") {
++                settings.updateSetting("media.sf.hwaccel", "1");
++                settings.updateSetting("debug.ffmpeg-codec2.hwaccel.drm", "1");
++                settings.updateSetting("debug.ffmpeg-codec2.pixel_format", "RGBX_8888");
++            } else {
++                settings.updateSetting("media.sf.hwaccel", "1");
++                settings.updateSetting("debug.ffmpeg-codec2.hwaccel.drm", "1");
++                settings.updateSetting("debug.ffmpeg-codec2.pixel_format", "YUV_420");
++            }
++
++            settings.updateSetting("ro.waydroid.hwcodecs", HWCodecs(renderNode).getAvailHWCodecs());
++        }
+     }
+ 
+     // Set dalvik props based on memory size
+@@ -124,6 +140,9 @@ int main(int argc, char **argv) {
+     if (grallocImpl == "default") {
+         Log::info("Using software rendering");
+         settings.updateSetting("ro.surface_flinger.supports_background_blur", "0");
++    } else if (halium) {
++        // The gralloc 2.0 service loads the host's module from /vendor_extra: keep it.
++        Log::info("Using the host's gralloc.{} through the gralloc 2.0 service", grallocImpl);
+     } else {
+         stopService("vendor.gralloc-2-0");
+ 
+-- 
+2.56.1
+

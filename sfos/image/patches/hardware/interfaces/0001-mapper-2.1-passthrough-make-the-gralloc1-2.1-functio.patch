@@ -1,0 +1,94 @@
+From 41cd4fbde0e36523e15b83ab1b5b412358cb5ff1 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:07:57 +0200
+Subject: [PATCH] mapper 2.1 passthrough: make the gralloc1 2.1 functions
+ optional
+
+The 2.1 passthrough refused to load unless the gralloc1 module has
+VALIDATE_BUFFER_SIZE, GET_TRANSPORT_SIZE and IMPORT_BUFFER. A Halium host's
+module can lack them: Qualcomm's gralloc.qcom on an Android 17 vendor has no
+VALIDATE_BUFFER_SIZE, so a Waydroid container found no mapper and
+SurfaceFlinger aborted with "gralloc-mapper is missing".
+
+Look them up without failing and fall back to the mapper 2.0 behaviour: no
+size check, the whole handle as transport size, clone and retain on import.
+---
+ .../mapper-passthrough/2.1/Gralloc1Hal.h      | 38 ++++++++++++++++---
+ 1 file changed, 33 insertions(+), 5 deletions(-)
+
+diff --git a/graphics/mapper/2.1/utils/passthrough/include/mapper-passthrough/2.1/Gralloc1Hal.h b/graphics/mapper/2.1/utils/passthrough/include/mapper-passthrough/2.1/Gralloc1Hal.h
+index c9836e5..0c2dc10 100644
+--- a/graphics/mapper/2.1/utils/passthrough/include/mapper-passthrough/2.1/Gralloc1Hal.h
++++ b/graphics/mapper/2.1/utils/passthrough/include/mapper-passthrough/2.1/Gralloc1Hal.h
+@@ -48,6 +48,11 @@ class Gralloc1HalImpl : public V2_0::passthrough::detail::Gralloc1HalImpl<Hal> {
+         bufferDescriptorInfo.consumerUsage = toConsumerUsage(descriptorInfo.usage);
+         bufferDescriptorInfo.producerUsage = toProducerUsage(descriptorInfo.usage);
+ 
++        if (!mDispatch.validateBufferSize) {
++            // Waydroid: the module can't check; mapper 2.0 had no such check.
++            return Error::NONE;
++        }
++
+         int32_t error =
+             mDispatch.validateBufferSize(mDevice, bufferHandle, &bufferDescriptorInfo, stride);
+         if (error != GRALLOC1_ERROR_NONE) {
+@@ -59,12 +64,22 @@ class Gralloc1HalImpl : public V2_0::passthrough::detail::Gralloc1HalImpl<Hal> {
+ 
+     Error getTransportSize(const native_handle_t* bufferHandle, uint32_t* outNumFds,
+                            uint32_t* outNumInts) override {
++        if (!mDispatch.getTransportSize) {
++            // Waydroid: the whole handle, as mapper 2.0 sends it.
++            *outNumFds = bufferHandle->numFds;
++            *outNumInts = bufferHandle->numInts;
++            return Error::NONE;
++        }
+         int32_t error = mDispatch.getTransportSize(mDevice, bufferHandle, outNumFds, outNumInts);
+         return toError(error);
+     }
+ 
+     Error importBuffer(const native_handle_t* rawHandle,
+                        native_handle_t** outBufferHandle) override {
++        if (!mDispatch.importBuffer) {
++            // Waydroid: clone and retain, as mapper 2.0 does.
++            return BaseType2_0::importBuffer(rawHandle, outBufferHandle);
++        }
+         int32_t error = mDispatch.importBuffer(
+             mDevice, rawHandle, const_cast<const native_handle_t**>(outBufferHandle));
+         return toError(error);
+@@ -88,15 +103,28 @@ class Gralloc1HalImpl : public V2_0::passthrough::detail::Gralloc1HalImpl<Hal> {
+             return false;
+         }
+ 
+-        if (!initDispatch(GRALLOC1_FUNCTION_VALIDATE_BUFFER_SIZE, &mDispatch.validateBufferSize) ||
+-            !initDispatch(GRALLOC1_FUNCTION_GET_TRANSPORT_SIZE, &mDispatch.getTransportSize) ||
+-            !initDispatch(GRALLOC1_FUNCTION_IMPORT_BUFFER, &mDispatch.importBuffer)) {
+-            return false;
+-        }
++        // Waydroid: a Halium host's gralloc1 module can lack these (Qualcomm's
++        // gralloc.qcom on Android 17 has no VALIDATE_BUFFER_SIZE), and then the
++        // whole mapper failed to load. They are optional here: without them the
++        // mapper behaves as 2.0 does.
++        initOptionalDispatch(GRALLOC1_FUNCTION_VALIDATE_BUFFER_SIZE, &mDispatch.validateBufferSize);
++        initOptionalDispatch(GRALLOC1_FUNCTION_GET_TRANSPORT_SIZE, &mDispatch.getTransportSize);
++        initOptionalDispatch(GRALLOC1_FUNCTION_IMPORT_BUFFER, &mDispatch.importBuffer);
+ 
+         return true;
+     }
+ 
++    template <typename T>
++    void initOptionalDispatch(gralloc1_function_descriptor_t desc, T* outPfn) {
++        auto pfn = mDevice->getFunction(mDevice, desc);
++        if (pfn) {
++            *outPfn = reinterpret_cast<T>(pfn);
++        } else {
++            *outPfn = nullptr;
++            ALOGW("gralloc1 function %d is missing, using the mapper 2.0 behaviour", desc);
++        }
++    }
++
+     struct {
+         GRALLOC1_PFN_VALIDATE_BUFFER_SIZE validateBufferSize;
+         GRALLOC1_PFN_GET_TRANSPORT_SIZE getTransportSize;
+-- 
+2.56.1
+

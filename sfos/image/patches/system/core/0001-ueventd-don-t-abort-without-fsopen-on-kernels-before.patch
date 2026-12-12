@@ -1,0 +1,35 @@
+From 3d36c7a58432aa4a203827bf1380d2107a938018 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:35:36 +0200
+Subject: [PATCH] ueventd: don't abort without fsopen() on kernels before 5.2
+
+The uevent regeneration mounts a private read-write sysfs with fsopen(), which
+kernels before 5.2 lack (ENOSYS), and ueventd aborted. In a container with a
+read-only /sys nothing can be regenerated there: the host binds in the nodes
+the container needs, as for Android 13, and apexd makes its loop nodes itself.
+So on ENOSYS, warn and skip the regeneration.
+---
+ init/uevent_listener.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/init/uevent_listener.cpp b/init/uevent_listener.cpp
+index bd396f9..d1e8803 100644
+--- a/init/uevent_listener.cpp
++++ b/init/uevent_listener.cpp
+@@ -196,6 +196,13 @@ void UeventListener::RegenerateUevents(const ListenerCallback& callback) const {
+     int fsfd, mntfd;
+ 
+     if ((fsfd = syscall(__NR_fsopen, "sysfs", FSOPEN_CLOEXEC)) == -1) {
++        // Kernels before 5.2 have no fsopen(). The container's /sys is read-only, so no uevents
++        // can be regenerated: the host binds in the nodes the container needs (as for Android 13),
++        // and apexd makes its loop nodes itself.
++        if (errno == ENOSYS) {
++            PLOG(WARNING) << "Failed to create sysfs mount context, not regenerating uevents";
++            return;
++        }
+         PLOG(FATAL) << "Failed to create sysfs mount context";
+     }
+ 
+-- 
+2.56.1
+

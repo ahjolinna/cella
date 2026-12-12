@@ -1,0 +1,43 @@
+From 9b512f818daa8b4b1c161e968241e7116e61b748 Mon Sep 17 00:00:00 2001
+From: SupeChicken666 <me@supechicken666.dev>
+Date: Tue, 31 Mar 2026 11:15:27 +0000
+Subject: [PATCH] Skip bluetooth pairing screen
+
+Change-Id: Iadc319e548703826d695e841f3a9623f14bcd88f
+Signed-off-by: SupeChicken666 <me@supechicken666.dev>
+[cella: rebased onto lineage-24.0, which moved the scripts to app/src/main/res and
+renamed the TV script's first step to welcome_locale]
+---
+ app/src/main/res/raw-television/lineage_wizard_script.xml | 2 +-
+ app/src/main/res/raw/lineage_wizard_script.xml            | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/res/raw-television/lineage_wizard_script.xml b/app/src/main/res/raw-television/lineage_wizard_script.xml
+index 02fd111..ae024c4 100644
+--- a/app/src/main/res/raw-television/lineage_wizard_script.xml
++++ b/app/src/main/res/raw-television/lineage_wizard_script.xml
+@@ -5,7 +5,7 @@
+      SPDX-License-Identifier: Apache-2.0
+ -->
+ <WizardScript xmlns:wizard="http://schemas.android.com/apk/res/com.google.android.setupwizard"
+-    wizard:firstAction="bluetooth_setup">
++    wizard:firstAction="welcome_locale">
+ 
+     <WizardAction
+         id="bluetooth_setup"
+diff --git a/app/src/main/res/raw/lineage_wizard_script.xml b/app/src/main/res/raw/lineage_wizard_script.xml
+index f2694fa..d6a6f1d 100644
+--- a/app/src/main/res/raw/lineage_wizard_script.xml
++++ b/app/src/main/res/raw/lineage_wizard_script.xml
+@@ -5,7 +5,7 @@
+      SPDX-License-Identifier: Apache-2.0
+ -->
+ <WizardScript xmlns:wizard="http://schemas.android.com/apk/res/com.google.android.setupwizard"
+-    wizard:firstAction="bluetooth_setup">
++    wizard:firstAction="welcome">
+ 
+     <WizardAction
+         id="bluetooth_setup"
+-- 
+2.56.1
+

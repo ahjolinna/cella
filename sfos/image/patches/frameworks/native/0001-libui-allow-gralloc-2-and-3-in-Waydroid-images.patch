@@ -1,0 +1,37 @@
+From 0bf5d6c03ceb162661c0de29bcd573ddc85011dc Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:08:07 +0200
+Subject: [PATCH] libui: allow gralloc 2 and 3 in Waydroid images
+
+Since API 36 libui requires IMapper 4 or newer unless built with
+LEGACY_GRALLOC, and SurfaceFlinger aborted with "gralloc-mapper is missing".
+A Waydroid container serves its software gralloc (gralloc.default) and a
+Halium host's gralloc module (from /vendor_extra) through the passthrough
+IMapper 2.x, so keep gralloc 2 and 3 allowed. Gralloc 5 and 4 are still
+tried first.
+---
+ libs/ui/GraphicBufferMapper.cpp | 7 +++----
+ 1 file changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/libs/ui/GraphicBufferMapper.cpp b/libs/ui/GraphicBufferMapper.cpp
+index 9440c18..df69fcd 100644
+--- a/libs/ui/GraphicBufferMapper.cpp
++++ b/libs/ui/GraphicBufferMapper.cpp
+@@ -54,11 +54,10 @@ using LockResult = GraphicBufferMapper::LockResult;
+ ANDROID_SINGLETON_STATIC_INSTANCE( GraphicBufferMapper )
+ 
+ static bool requireMapper4() {
+-#ifdef LEGACY_GRALLOC
++    // Waydroid: the container's software gralloc (gralloc.default) and a Halium host's gralloc
++    // module (from /vendor_extra) are served through the passthrough IMapper 2.x, so gralloc 2/3
++    // stay allowed, as with LEGACY_GRALLOC. Gralloc 5 and 4 are still tried first.
+     return false;
+-#else
+-    return android_get_device_api_level() >= 36 && flags::require_gralloc4_or_newer();
+-#endif
+ }
+ 
+ void GraphicBufferMapper::preloadHal() {
+-- 
+2.56.1
+

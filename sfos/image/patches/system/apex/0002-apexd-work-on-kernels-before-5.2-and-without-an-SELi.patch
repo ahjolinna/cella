@@ -1,0 +1,79 @@
+From 1204ee6602bc631e4057c44cf0e50887634b3c67 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:35:36 +0200
+Subject: [PATCH] apexd: work on kernels before 5.2 and without an SELinux
+ policy
+
+OpenSysfsMount() aborted when fsopen() is missing (ENOSYS, kernels before
+5.2). Fall back to the container's read-only /sys: reading works, and the
+scheduler and read-ahead writes that then fail are only warned about.
+
+MakeBlockDeviceNode() failed when the node can't be labeled, which is the case
+in a container on a host without a loaded SELinux policy, so apexd could not
+make its loop nodes. Warn and make the node unlabeled: the container does not
+enforce SELinux.
+
+Without uevent regeneration ueventd makes /dev/block only for the first new
+block device it hears of. When the host's free loop devices are reused,
+nothing is new, so make /dev/block before the loop node.
+
+Change-Id: Ifd06a2d995624a190f86062565a303c334ef8969
+---
+ apexd/apexd_loop.cpp    | 16 ++++++++++++++++
+ apexd/apexd_private.cpp |  6 +++++-
+ 2 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/apexd/apexd_loop.cpp b/apexd/apexd_loop.cpp
+index 523ecf5..f4ec89b 100644
+--- a/apexd/apexd_loop.cpp
++++ b/apexd/apexd_loop.cpp
+@@ -90,6 +90,16 @@ static void OpenSysfsMount() {
+   int fsfd;
+ 
+   if ((fsfd = syscall(__NR_fsopen, "sysfs", FSOPEN_CLOEXEC)) == -1) {
++    // Kernels before 5.2 have no fsopen(): use the container's read-only /sys.
++    // Reads work; the tuning writes fail, and the callers only warn about that.
++    if (errno == ENOSYS) {
++      PLOG(WARNING) << "Failed to create sysfs mount context, using /sys";
++      sysfs_mntfd = open("/sys", O_PATH | O_DIRECTORY | O_CLOEXEC);
++      if (sysfs_mntfd == -1) {
++        PLOG(FATAL) << "Failed to open /sys";
++      }
++      return;
++    }
+     PLOG(FATAL) << "Failed to create sysfs mount context";
+   }
+ 
+@@ -552,6 +562,12 @@ static Result<EmptyLoopDevice> WaitForLoopDevice(int num) {
+   if constexpr (flags::mount_before_data()) {
+     // Let's make the node directly
+     if (access(device.c_str(), F_OK) != 0 && errno == ENOENT) {
++      // Waydroid: without uevent regeneration (kernels before 5.2), ueventd
++      // makes /dev/block only for the first new block device it hears of, and
++      // a reused loop device is not new.
++      if (mkdir("/dev/block", 0755) != 0 && errno != EEXIST) {
++        PLOG(WARNING) << "Failed to mkdir /dev/block";
++      }
+       if (auto dev = ReadLoopDevNum(num); dev) {
+         auto st = apexd_private::MakeBlockDeviceNode(
+             device, 0600, *dev, "u:object_r:loop_device:s0");
+diff --git a/apexd/apexd_private.cpp b/apexd/apexd_private.cpp
+index 8603383..3460c8f 100644
+--- a/apexd/apexd_private.cpp
++++ b/apexd/apexd_private.cpp
+@@ -124,7 +124,11 @@ Result<void> BindMount(const std::string& target, const std::string& source) {
+ base::Result<void> MakeBlockDeviceNode(const std::string& device, mode_t mode,
+                                        dev_t dev, const std::string& context) {
+   if (setfscreatecon(context.c_str()) != 0) {
+-    return ErrnoError() << "Failed to setfscreatecon to " << context;
++    // Waydroid: a container on a host without a loaded SELinux policy (or with
++    // the host's own) can't use Android's labels, and the container does not
++    // enforce them: make the node unlabeled.
++    PLOG(WARNING) << "Failed to setfscreatecon to " << context
++                  << ", creating " << device << " unlabeled";
+   }
+   auto guard = base::make_scope_guard([]() { setfscreatecon(nullptr); });
+   if (mknod(device.c_str(), S_IFBLK | mode, dev) != 0 && errno != EEXIST) {
+-- 
+2.56.1
+

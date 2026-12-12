@@ -1,0 +1,107 @@
+From 8b8a6aadd2f9a572b966d25df7158435788eef8b Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:27:51 +0200
+Subject: [PATCH] task: follow Android 17's IActivityTaskManager and IPlatform
+
+The task HAL's hand-written IActivityTaskManager client used older
+transaction numbers. On Android 17 setFocusedTask is 18, removeTask 20 and
+removeAllVisibleRecentTasks 21; the HAL sent 20, 22 and 23. setFocusedTask,
+which the hwcomposer sends whenever the host activates a window, ran
+removeTask: every app window closed its own task as soon as it was shown.
+
+WayDroidService registers id.waydro.waydroid.IPlatform, not
+lineageos.waydroid.IPlatform, so getAppName was refused and windows had no
+title.
+---
+ .../binder-interfaces/IActivityTaskManager.cpp   | 16 ++++++++++------
+ .../1.0/default/binder-interfaces/IPlatform.cpp  |  4 +++-
+ 2 files changed, 13 insertions(+), 7 deletions(-)
+
+diff --git a/interfaces/task/1.0/default/binder-interfaces/IActivityTaskManager.cpp b/interfaces/task/1.0/default/binder-interfaces/IActivityTaskManager.cpp
+index a6c2c82..cb39203 100644
+--- a/interfaces/task/1.0/default/binder-interfaces/IActivityTaskManager.cpp
++++ b/interfaces/task/1.0/default/binder-interfaces/IActivityTaskManager.cpp
+@@ -1,3 +1,7 @@
++// Waydroid: hand-written client of frameworks/base's IActivityTaskManager.aidl, which is not a
++// stable interface: the numbers must follow the method order of the image's own Android release.
++// Android 17: setFocusedTask 18, removeTask 20, removeAllVisibleRecentTasks 21. With older numbers,
++// setFocusedTask (sent whenever the host activates a window) ran removeTask and closed the app.
+ #include <android/app/IActivityTaskManager.h>
+ #include <android/app/BpActivityTaskManager.h>
+ 
+@@ -51,7 +55,7 @@ BpActivityTaskManager::BpActivityTaskManager(const ::android::sp<::android::IBin
+   if (((_aidl_ret_status) != (::android::OK))) {
+     goto _aidl_error;
+   }
+-  _aidl_ret_status = remote()->transact(::android::IBinder::FIRST_CALL_TRANSACTION + 20 /* setFocusedTask */, _aidl_data, &_aidl_reply);
++  _aidl_ret_status = remote()->transact(::android::IBinder::FIRST_CALL_TRANSACTION + 18 /* setFocusedTask */, _aidl_data, &_aidl_reply);
+   if (((_aidl_ret_status) != (::android::OK))) {
+     goto _aidl_error;
+   }
+@@ -80,7 +84,7 @@ BpActivityTaskManager::BpActivityTaskManager(const ::android::sp<::android::IBin
+   if (((_aidl_ret_status) != (::android::OK))) {
+     goto _aidl_error;
+   }
+-  _aidl_ret_status = remote()->transact(::android::IBinder::FIRST_CALL_TRANSACTION + 22 /* removeTask */, _aidl_data, &_aidl_reply);
++  _aidl_ret_status = remote()->transact(::android::IBinder::FIRST_CALL_TRANSACTION + 20 /* removeTask */, _aidl_data, &_aidl_reply);
+   if (((_aidl_ret_status) != (::android::OK))) {
+     goto _aidl_error;
+   }
+@@ -109,7 +113,7 @@ BpActivityTaskManager::BpActivityTaskManager(const ::android::sp<::android::IBin
+   if (((_aidl_ret_status) != (::android::OK))) {
+     goto _aidl_error;
+   }
+-  _aidl_ret_status = remote()->transact(::android::IBinder::FIRST_CALL_TRANSACTION + 23 /* removeAllVisibleRecentTasks */, _aidl_data, &_aidl_reply);
++  _aidl_ret_status = remote()->transact(::android::IBinder::FIRST_CALL_TRANSACTION + 21 /* removeAllVisibleRecentTasks */, _aidl_data, &_aidl_reply);
+   if (((_aidl_ret_status) != (::android::OK))) {
+     goto _aidl_error;
+   }
+@@ -138,7 +142,7 @@ namespace app {
+ ::android::status_t BnActivityTaskManager::onTransact(uint32_t _aidl_code, const ::android::Parcel& _aidl_data, ::android::Parcel* _aidl_reply, uint32_t _aidl_flags) {
+   ::android::status_t _aidl_ret_status = ::android::OK;
+   switch (_aidl_code) {
+-  case ::android::IBinder::FIRST_CALL_TRANSACTION + 20 /* setFocusedTask */:
++  case ::android::IBinder::FIRST_CALL_TRANSACTION + 18 /* setFocusedTask */:
+   {
+     int32_t in_taskId;
+     if (!(_aidl_data.checkInterface(this))) {
+@@ -159,7 +163,7 @@ namespace app {
+     }
+   }
+   break;
+-  case ::android::IBinder::FIRST_CALL_TRANSACTION + 22 /* removeTask */:
++  case ::android::IBinder::FIRST_CALL_TRANSACTION + 20 /* removeTask */:
+   {
+     int32_t in_taskId;
+     bool _aidl_return;
+@@ -185,7 +189,7 @@ namespace app {
+     }
+   }
+   break;
+-  case ::android::IBinder::FIRST_CALL_TRANSACTION + 23 /* removeAllVisibleRecentTasks */:
++  case ::android::IBinder::FIRST_CALL_TRANSACTION + 21 /* removeAllVisibleRecentTasks */:
+   {
+     if (!(_aidl_data.checkInterface(this))) {
+       _aidl_ret_status = ::android::BAD_TYPE;
+diff --git a/interfaces/task/1.0/default/binder-interfaces/IPlatform.cpp b/interfaces/task/1.0/default/binder-interfaces/IPlatform.cpp
+index f2fe041..9d0c93a 100644
+--- a/interfaces/task/1.0/default/binder-interfaces/IPlatform.cpp
++++ b/interfaces/task/1.0/default/binder-interfaces/IPlatform.cpp
+@@ -1,3 +1,5 @@
++// Waydroid: WayDroidService registers id.waydro.waydroid.IPlatform (frameworks/waydroid); with
++// the old lineageos.waydroid descriptor getAppName was refused and windows had no title.
+ #include <lineageos/waydroid/IPlatform.h>
+ #include <lineageos/waydroid/BpPlatform.h>
+ 
+@@ -5,7 +7,7 @@ namespace lineageos {
+ 
+ namespace waydroid {
+ 
+-IMPLEMENT_META_INTERFACE(Platform, "lineageos.waydroid.IPlatform")
++IMPLEMENT_META_INTERFACE(Platform, "id.waydro.waydroid.IPlatform")
+ 
+ ::android::IBinder* IPlatformDefault::onAsBinder() {
+   return nullptr;
+-- 
+2.56.1
+

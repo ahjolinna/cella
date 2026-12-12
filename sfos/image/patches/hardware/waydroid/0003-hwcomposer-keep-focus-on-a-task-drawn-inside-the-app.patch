@@ -1,0 +1,125 @@
+From 11c2886de9767bb100aca8626d84a86517f5d47e Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:08:00 +0200
+Subject: [PATCH] hwcomposer: keep focus on a task drawn inside the app's
+ window
+
+Single-window mode draws every layer of a frame into the app's window, so
+a task Android opens over the app shows in that window too: the package
+installer's "Install?" confirmation is a task of its own. A touch on the
+window then saw Android's focus on another task and raised the app's own
+task, which hid the dialog, and Android cancelled the install as rejected
+by the user.
+
+Record which tasks the window drew in the last frame, and leave Android's
+focus alone, on touch and on activation, while the focused task is one of
+them.
+---
+ hwcomposer/modes/single-window.cpp |  9 +++++++++
+ hwcomposer/wayland-hwc.cpp         | 28 +++++++++++++++++++++++++---
+ hwcomposer/wayland-hwc.h           |  9 +++++++++
+ 3 files changed, 43 insertions(+), 3 deletions(-)
+
+diff --git a/hwcomposer/modes/single-window.cpp b/hwcomposer/modes/single-window.cpp
+index fe22cd4..30b870e 100644
+--- a/hwcomposer/modes/single-window.cpp
++++ b/hwcomposer/modes/single-window.cpp
+@@ -54,6 +54,10 @@ int single_window_mode_base::cleanup_stale_windows(waydroid_hwc_composer_device_
+                                                    hwc_display_contents_1_t*) {
+     close_windows_for_dead_tasks(pdev);
+ 
++    std::scoped_lock lock(pdev->display->windowsMutex);
++    pdev->display->shown_window_tid.clear();
++    pdev->display->shown_tids.clear();
++
+     auto first_tid_layer = std::find_if(layer_infos.container().cbegin(), layer_infos.container().cend(), [&](const auto& layer_info){
+         return layer_info.type == LayerSplitType::TID;
+     });
+@@ -77,6 +81,11 @@ int single_window_mode_base::cleanup_stale_windows(waydroid_hwc_composer_device_
+         } else if (!pdev->display->task_closing(first_tid_layer->tid)) {
+             target_layer_tid = first_tid_layer->tid;
+             target_layer_aid = first_tid_layer->aid;
++            pdev->display->shown_window_tid = target_layer_tid;
++            for (const auto &info : layer_infos.container()) {
++                if (info.type == LayerSplitType::TID)
++                    pdev->display->shown_tids.insert(info.tid);
++            }
+         }
+     }
+ 
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 55f4b56..d1a7fdf 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -502,6 +502,8 @@ reassert_task_focus(struct wl_conn *conn, struct wl_surface *surface, const char
+             // The control plane is live and knows no such task: nothing to raise.
+             return;
+         }
++        if (display->focused_task_shown_in(tid))
++            return;
+ 
+         auto now = std::chrono::steady_clock::now();
+         if (now - window->last_focus_assert < kFocusAssertDebounce)
+@@ -613,9 +615,14 @@ xdg_toplevel_handle_configure(void *data, struct xdg_toplevel *,
+ 
+     if (is_activated && !window->activated && display->task != nullptr
+         && window->taskID != "none" && window->taskID != "0") {
+-        ALOGI("ACTIVATED edge for %s#%s -> setFocusedTask",
+-              window->appID.c_str(), window->taskID.c_str());
+-        display->task->setFocusedTask(stoi(window->taskID));
++        if (display->focused_task_shown_in(window->taskID)) {
++            ALOGI("ACTIVATED edge for %s#%s: Android's focused task is drawn in it, focus kept",
++                  window->appID.c_str(), window->taskID.c_str());
++        } else {
++            ALOGI("ACTIVATED edge for %s#%s -> setFocusedTask",
++                  window->appID.c_str(), window->taskID.c_str());
++            display->task->setFocusedTask(stoi(window->taskID));
++        }
+         /* The card is showing a frozen frame and setFocusedTask is a no-op
+          * for a task that is already top and resumed, so nothing here is
+          * guaranteed to produce a frame. Ask for one, and let the next
+@@ -3458,6 +3465,21 @@ bool display::task_closing(const std::string &tid) {
+     return it != tasks.end() && it->second.closing;
+ }
+ 
++/* Whether Android's focused task is one the window of window_tid is drawing:
++ * then input on that window already reaches it, and raising the window's own
++ * task would bury it (the installer's dialog vanished, and Android cancelled
++ * the install as rejected by the user). */
++bool display::focused_task_shown_in(const std::string &window_tid) {
++    std::scoped_lock lock(windowsMutex);
++    if (window_tid.empty() || window_tid != shown_window_tid)
++        return false;
++    for (auto const &[tid, task] : tasks) {
++        if (task.focused && shown_tids.count(tid))
++            return true;
++    }
++    return false;
++}
++
+ /* A close-pending task whose taskRemoved never arrived (lost oneway call,
+  * removeTask failure) must not suppress its card forever. */
+ void display::expire_closing_marks() {
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index dad7449..4b275f6 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -635,6 +635,15 @@ struct display {
+     /* Sequence number of the last taskListSnapshot; for the dump only. */
+     uint32_t task_generation = 0;
+     bool task_closing(const std::string &tid);
++    /* Single-window mode draws every layer of a frame into one window, so a
++     * task Android opens over the app (a dialog with a task of its own, like
++     * the package installer's "Install?") shows inside the app's window.
++     * shown_window_tid is that window's task and shown_tids the tasks whose
++     * layers it drew in the last frame; both are empty while it shows a
++     * snapshot. Guarded by windowsMutex. */
++    std::string shown_window_tid;
++    std::set<std::string> shown_tids;
++    bool focused_task_shown_in(const std::string &window_tid);
+     void expire_closing_marks();
+     void note_task_from_layer(const std::string &tid, const std::string &aid);
+     bool forget_task(const std::string &tid);
+-- 
+2.56.1
+

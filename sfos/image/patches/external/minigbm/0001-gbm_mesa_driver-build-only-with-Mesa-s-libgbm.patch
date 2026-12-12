@@ -1,0 +1,36 @@
+From 8bac9b93fac90d98eb2a7b1e709ef67da9a11013 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 23:01:39 +0200
+Subject: [PATCH] gbm_mesa_driver: build only with Mesa's libgbm
+
+libgbm_mesa_wrapper links libgbm_mesa, which Mesa builds only with BOARD_MESA3D_BUILD_LIBGBM.
+With TARGET_USE_MESA=false Waydroid's BoardConfig leaves it unset, and kati stopped on the
+missing dependency.
+---
+ gbm_mesa_driver/Android.mk | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/gbm_mesa_driver/Android.mk b/gbm_mesa_driver/Android.mk
+index 9c74a7a..18ad2cf 100644
+--- a/gbm_mesa_driver/Android.mk
++++ b/gbm_mesa_driver/Android.mk
+@@ -18,6 +18,10 @@
+ 
+ LOCAL_PATH := $(call my-dir)
+ 
++# libgbm_mesa is Mesa's, built only with BOARD_MESA3D_BUILD_LIBGBM. Waydroid's BoardConfig
++# leaves that unset with TARGET_USE_MESA=false.
++ifeq ($(BOARD_MESA3D_BUILD_LIBGBM),true)
++
+ include $(CLEAR_VARS)
+ 
+ LOCAL_SRC_FILES := \
+@@ -34,3 +38,5 @@ LOCAL_MODULE_TAGS := optional
+ LOCAL_VENDOR_MODULE := true
+ 
+ include $(BUILD_SHARED_LIBRARY)
++
++endif
+-- 
+2.56.1
+
