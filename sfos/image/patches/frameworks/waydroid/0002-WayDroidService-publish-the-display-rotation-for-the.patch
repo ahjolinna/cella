@@ -1,0 +1,68 @@
+From 998bbd4d73f8107fab0eeae14f4b22db1a4f1375 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:03:12 +0200
+Subject: [PATCH] WayDroidService: publish the display rotation for the
+ hwcomposer
+
+Watch the default display's rotation (IWindowManager.watchRotation) and set
+waydroid.display_rotation, which the hwcomposer reads each frame to tell the
+host compositor which way Android's picture faces.
+---
+ .../id/waydro/server/WayDroidService.java     | 27 +++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/services/java/id/waydro/server/WayDroidService.java b/services/java/id/waydro/server/WayDroidService.java
+index ff96e51..102e515 100644
+--- a/services/java/id/waydro/server/WayDroidService.java
++++ b/services/java/id/waydro/server/WayDroidService.java
+@@ -57,6 +57,9 @@ import android.graphics.Canvas;
+ import android.hardware.HardwareBuffer;
+ import android.service.notification.NotificationListenerService;
+ import android.service.notification.StatusBarNotification;
++import android.view.Display;
++import android.view.IRotationWatcher;
++import android.view.WindowManagerGlobal;
+ import android.window.TaskSnapshot;
+ import android.window.TaskSnapshotManager;
+ 
+@@ -174,6 +177,7 @@ public class WayDroidService extends SystemService {
+             registerTaskStackMonitor();
+             registerWindowHalNotification();
+             registerWindowModeMonitor();
++            registerRotationWatcher();
+         }
+         if (phase == PHASE_BOOT_COMPLETED) {
+             mNotificationManager = mContext.getSystemService(NotificationManager.class);
+@@ -592,6 +596,29 @@ public class WayDroidService extends SystemService {
+         });
+     }
+ 
++    /* The hwcomposer gets each frame already turned and has no other way to
++     * learn the rotation. It passes it on to the host compositor (Sailfish
++     * OS's lipstick), whose status bar and gestures then turn with the app. */
++    private void registerRotationWatcher() {
++        try {
++            int rotation = WindowManagerGlobal.getWindowManagerService().watchRotation(
++                    new IRotationWatcher.Stub() {
++                        @Override
++                        public void onRotationChanged(int newRotation) {
++                            /* Called with the window manager's lock held. */
++                            BackgroundThread.getHandler().post(() -> publishRotation(newRotation));
++                        }
++                    }, Display.DEFAULT_DISPLAY);
++            BackgroundThread.getHandler().post(() -> publishRotation(rotation));
++        } catch (RemoteException | RuntimeException e) {
++            Log.w(TAG, "Cannot follow the display rotation: " + e);
++        }
++    }
++
++    private static void publishRotation(int rotation) {
++        SystemProperties.set("waydroid.display_rotation", Integer.toString(rotation));
++    }
++
+     /* Per-app window mode keys off waydroid.active_apps, but only host-side
+      * launches write it. Android-side navigation (in-app intents, notifications,
+      * task switches) leaves it stale, and cards/input then target the wrong app.
+-- 
+2.56.1
+

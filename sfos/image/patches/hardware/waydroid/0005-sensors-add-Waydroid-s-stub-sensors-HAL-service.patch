@@ -1,0 +1,306 @@
+From b73364f83cc57596378b7746127814f0f4b2ab10 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:03:11 +0200
+Subject: [PATCH 5/5] sensors: add Waydroid's stub sensors HAL service
+
+From waydroid/android_hardware_waydroid, branch dev/lineage-23.2, sensors/,
+unchanged (Apache-2.0). The host's waydroid-sensord serves
+android.hardware.sensors@1.0; this service registers an empty one only
+when waydroid.stub_sensors_hal is set (no waydroid-sensord on the host),
+so Android doesn't wait for a sensors HAL that never comes.
+---
+ sensors/Android.bp                            | 32 +++++++
+ sensors/Sensors.cpp                           | 92 +++++++++++++++++++
+ sensors/Sensors.h                             | 69 ++++++++++++++
+ ...d.hardware.sensors@1.0-service.waydroid.rc |  5 +
+ sensors/service.cpp                           | 52 +++++++++++
+ 5 files changed, 250 insertions(+)
+ create mode 100644 sensors/Android.bp
+ create mode 100644 sensors/Sensors.cpp
+ create mode 100644 sensors/Sensors.h
+ create mode 100644 sensors/android.hardware.sensors@1.0-service.waydroid.rc
+ create mode 100644 sensors/service.cpp
+
+diff --git a/sensors/Android.bp b/sensors/Android.bp
+new file mode 100644
+index 0000000..4b88cb0
+--- /dev/null
++++ b/sensors/Android.bp
+@@ -0,0 +1,32 @@
++//
++// Copyright (C) 2018 The LineageOS Project
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//      http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++cc_binary {
++    relative_install_path: "hw",
++    defaults: ["hidl_defaults"],
++    name: "android.hardware.sensors@1.0-service.waydroid",
++    init_rc: ["android.hardware.sensors@1.0-service.waydroid.rc"],
++    srcs: ["service.cpp", "Sensors.cpp"],
++    vendor: true,
++    shared_libs: [
++        "libbase",
++        "libhardware",
++        "libhidlbase",
++        "liblog",
++        "libutils",
++        "libcutils",
++        "android.hardware.sensors@1.0",
++    ],
++}
+diff --git a/sensors/Sensors.cpp b/sensors/Sensors.cpp
+new file mode 100644
+index 0000000..1e80cf3
+--- /dev/null
++++ b/sensors/Sensors.cpp
+@@ -0,0 +1,92 @@
++/*
++ * Copyright (C) 2014, 2017-2018 The  Linux Foundation. All rights reserved.
++ * Not a contribution
++ * Copyright (C) 2008 The Android Open Source Project
++ * Copyright (C) 2018 The LineageOS Project
++ * Copyright (C) 2021 Waydroid Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include "Sensors.h"
++
++namespace android {
++namespace hardware {
++namespace sensors {
++namespace V1_0 {
++namespace implementation {
++
++Sensors::Sensors() {
++}
++
++Return<void> Sensors::getSensorsList(getSensorsList_cb _hidl_cb) {
++    hidl_vec<SensorInfo> out;
++
++    _hidl_cb(out);
++    return Void();
++}
++
++Return<Result> Sensors::setOperationMode(OperationMode) {
++    return Result::INVALID_OPERATION;
++}
++
++Return<Result> Sensors::activate(
++        int32_t, bool) {
++    return Result::OK;
++}
++
++Return<void> Sensors::poll(int32_t, poll_cb _hidl_cb) {
++    hidl_vec<Event> out;
++    hidl_vec<SensorInfo> dynamicSensorsAdded;
++
++    _hidl_cb(Result::OK, out, dynamicSensorsAdded);
++    return Void();
++}
++
++Return<Result> Sensors::batch(int32_t, int64_t, int64_t) {
++    return Result::OK;
++}
++
++Return<Result> Sensors::flush(int32_t) {
++    return Result::OK;
++}
++
++Return<Result> Sensors::injectSensorData(const Event&) {
++    // HAL does not support
++    return Result::INVALID_OPERATION;
++}
++
++Return<void> Sensors::registerDirectChannel(
++        const SharedMemInfo&, registerDirectChannel_cb _hidl_cb) {
++    // HAL does not support
++    _hidl_cb(Result::INVALID_OPERATION, -1);
++    return Void();
++}
++
++Return<Result> Sensors::unregisterDirectChannel(int32_t) {
++    // HAL does not support
++    return Result::INVALID_OPERATION;
++}
++
++Return<void> Sensors::configDirectReport(
++        int32_t, int32_t, RateLevel, configDirectReport_cb _hidl_cb) {
++    // HAL does not support
++    _hidl_cb(Result::INVALID_OPERATION, -1);
++    return Void();
++}
++
++}  // namespace implementation
++}  // namespace V1_0
++}  // namespace sensors
++}  // namespace hardware
++}  // namespace android
+diff --git a/sensors/Sensors.h b/sensors/Sensors.h
+new file mode 100644
+index 0000000..fc7f16c
+--- /dev/null
++++ b/sensors/Sensors.h
+@@ -0,0 +1,69 @@
++/*
++ * Copyright (C) 2021 The LineageOS Project
++ * Copyright (C) 2021 Waydroid Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++#ifndef ANDROID_HARDWARE_SENSORS_V1_0_SENSORS_H_
++#define ANDROID_HARDWARE_SENSORS_V1_0_SENSORS_H_
++
++#define LOG_TAG "android.hardware.sensors@1.0-service.waydroid"
++//#define LOG_NDEBUG 0
++
++#include <android/hardware/sensors/1.0/ISensors.h>
++#include <log/log.h>
++
++namespace android {
++namespace hardware {
++namespace sensors {
++namespace V1_0 {
++namespace implementation {
++
++struct Sensors : public ::android::hardware::sensors::V1_0::ISensors {
++    Sensors();
++
++    Return<void> getSensorsList(getSensorsList_cb _hidl_cb) override;
++
++    Return<Result> setOperationMode(OperationMode mode) override;
++
++    Return<Result> activate(
++            int32_t handle, bool enabled) override;
++
++    Return<void> poll(int32_t maxCount, poll_cb _hidl_cb) override;
++
++    Return<Result> batch(
++            int32_t sensor_handle,
++            int64_t sampling_period_ns,
++            int64_t max_report_latency_ns) override;
++
++    Return<Result> flush(int32_t handle) override;
++
++    Return<Result> injectSensorData(const Event& event) override;
++
++    Return<void> registerDirectChannel(
++            const SharedMemInfo& mem, registerDirectChannel_cb _hidl_cb) override;
++
++    Return<Result> unregisterDirectChannel(int32_t channelHandle) override;
++
++    Return<void> configDirectReport(
++            int32_t sensorHandle, int32_t channelHandle, RateLevel rate,
++            configDirectReport_cb _hidl_cb) override;
++};
++
++}  // namespace implementation
++}  // namespace V1_0
++}  // namespace sensors
++}  // namespace hardware
++}  // namespace android
++
++#endif  // ANDROID_HARDWARE_SENSORS_V1_0_SENSORS_H_
+diff --git a/sensors/android.hardware.sensors@1.0-service.waydroid.rc b/sensors/android.hardware.sensors@1.0-service.waydroid.rc
+new file mode 100644
+index 0000000..deb5e24
+--- /dev/null
++++ b/sensors/android.hardware.sensors@1.0-service.waydroid.rc
+@@ -0,0 +1,5 @@
++service vendor.sensors-hal-1-0 /vendor/bin/hw/android.hardware.sensors@1.0-service.waydroid
++    class hal
++    user system
++    group system
++    oneshot
+diff --git a/sensors/service.cpp b/sensors/service.cpp
+new file mode 100644
+index 0000000..68fb6c7
+--- /dev/null
++++ b/sensors/service.cpp
+@@ -0,0 +1,52 @@
++/*
++ * Copyright (C) 2018 The LineageOS Project
++ * Copyright (C) 2021 Waydroid Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include "Sensors.h"
++
++#include <cutils/properties.h>
++#include <hidl/HidlTransportSupport.h>
++
++using android::hardware::configureRpcThreadpool;
++using android::hardware::joinRpcThreadpool;
++
++using android::hardware::sensors::V1_0::ISensors;
++using android::hardware::sensors::V1_0::implementation::Sensors;
++
++using android::OK;
++using android::status_t;
++
++int main() {
++    if (!property_get_bool("waydroid.stub_sensors_hal", false))
++        return 0;
++
++    android::sp<ISensors> service = new Sensors();
++
++    configureRpcThreadpool(1, true);
++
++    status_t status = service->registerAsService();
++    if (status != OK) {
++        ALOGE("Cannot register Sensors HAL service.");
++        return 1;
++    }
++
++    ALOGI("Waydroid Sensors HAL service ready.");
++
++    joinRpcThreadpool();
++
++    ALOGE("Sensors HAL service failed to join thread pool.");
++    return 1;
++}
+-- 
+2.56.1
+

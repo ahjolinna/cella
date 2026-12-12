@@ -1,0 +1,39 @@
+From 22cf6cf1985aee2b37662288aa2dd23d958b3849 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:03:12 +0200
+Subject: [PATCH] libcutils: ask the fd whether it is a memfd when readlink is
+ refused
+
+is_memfd_fd() took any fd for a memfd when a sandbox refused
+readlink(/proc/self/fd/N), as Chromium's renderers do. A device that
+doesn't use memfd (no memfd_class SELinux capability, vendor API level
+below 202604) hands out ashmem fds, so ashmem_set_prot_region() ran the
+memfd seal calls on them and failed with EINVAL ("F_GET_SEALS failed").
+WebView renderers then showed blank pages.
+
+Only a memfd has seals: use F_GET_SEALS, which the sandbox allows, to tell.
+---
+ libcutils/ashmem-dev.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/libcutils/ashmem-dev.cpp b/libcutils/ashmem-dev.cpp
+index 837e63b..cb7d823 100644
+--- a/libcutils/ashmem-dev.cpp
++++ b/libcutils/ashmem-dev.cpp
+@@ -199,8 +199,11 @@ static bool is_memfd_fd(int fd) {
+     std::string result;
+     if (!android::base::Readlink(fd_path, &result)) {
+         if (errno == EPERM) {
+-            ALOGW("readlink(%s) failed: %m", fd_path.c_str());
+-            return true;
++            // A sandbox (e.g. Chromium's renderers) may refuse the readlink. Ask the fd instead:
++            // only a memfd has seals, an ashmem fd fails F_GET_SEALS. Assuming memfd here broke
++            // ashmem_set_prot_region for ashmem fds on devices that don't use memfd, which left
++            // WebView renderers blank.
++            return fcntl(fd, F_GET_SEALS) != -1;
+         } else {
+             ALOGE("readlink(%s) failed: %m", fd_path.c_str());
+             return false;
+-- 
+2.56.1
+

@@ -1,0 +1,53 @@
+From bab29daa228ec88c49915c3d94d9a6833acf072a Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:03:11 +0200
+Subject: [PATCH] device: take the sensors from the host again
+
+AOSP's example sensors HAL (com.android.hardware.sensors) took precedence:
+Android's sensorservice prefers AIDL, so it never used the host's
+waydroid-sensord (HIDL android.hardware.sensors@1.0) and saw a fixed,
+face-up accelerometer. Android never rotated and every sensor was fake.
+
+Declare android.hardware.sensors@1.0 in the device manifest and install
+Waydroid's stub service instead, as upstream Waydroid does.
+---
+ device.mk    | 7 +++++--
+ manifest.xml | 5 +++++
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/device.mk b/device.mk
+index 7b97253..72bf7f6 100644
+--- a/device.mk
++++ b/device.mk
+@@ -283,9 +283,12 @@ PRODUCT_COPY_FILES += \
+ PRODUCT_PACKAGES += \
+     android.hardware.power-service.example
+ 
+-# Sensors
++# Sensors: the host's waydroid-sensord serves android.hardware.sensors@1.0 (manifest.xml). The
++# stub service runs only without it (waydroid.stub_sensors_hal), so Android doesn't wait for it.
++# AOSP's example HAL (com.android.hardware.sensors) would take precedence and report a fixed,
++# face-up accelerometer: Android would never rotate.
+ PRODUCT_PACKAGES += \
+-    com.android.hardware.sensors
++    android.hardware.sensors@1.0-service.waydroid
+ 
+ # Soong
+ PRODUCT_SOONG_NAMESPACES += \
+diff --git a/manifest.xml b/manifest.xml
+index 9a88190..031c793 100644
+--- a/manifest.xml
++++ b/manifest.xml
+@@ -89,4 +89,9 @@ IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+         <fqname>@2.0::IMapper/default</fqname>
+         <fqname>@4.0::IMapper/default</fqname>
+     </hal>
++    <hal format="hidl">
++        <name>android.hardware.sensors</name>
++        <transport>hwbinder</transport>
++        <fqname>@1.0::ISensors/default</fqname>
++    </hal>
+ </manifest>
+-- 
+2.56.1
+
