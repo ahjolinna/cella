@@ -79,7 +79,31 @@ class DbusContainerManager(dbus.service.Object):
     def __init__(self, looper, bus, object_path, args):
         self.args = args
         self.looper = looper
+        self._session_watch = None
         dbus.service.Object.__init__(self, bus, object_path)
+
+    def _watch_session(self, conn, sender, session):
+        """Stop the container when the session's process leaves the bus without stopping it.
+
+        A session killed by a signal, or crashed, never calls Stop. Without this its Android
+        stayed up (frozen, holding its memory) and every later Start was refused.
+        """
+        if self._session_watch is not None:
+            self._session_watch.cancel()
+            self._session_watch = None
+
+        def owner_changed(owner):
+            if owner:
+                return
+            if self._session_watch is not None:
+                self._session_watch.cancel()
+                self._session_watch = None
+            if getattr(self.args, "session", None) is session:
+                logging.warning("Session %s left without stopping; stopping the container",
+                                session.get("pid", "?"))
+                stop(self.args, quit_session=False)
+
+        self._session_watch = conn.watch_name_owner(sender, owner_changed)
 
     @helpers.logging.log_exceptions
     @dbus.service.method("id.waydro.ContainerManager", in_signature='a{ss}', out_signature='', sender_keyword="sender", connection_keyword="conn")
@@ -92,6 +116,9 @@ class DbusContainerManager(dbus.service.Object):
         if str(uid) != "0" and str(pid) != session["pid"]:
             raise RuntimeError("Invalid session pid")
         do_start(self.args, session)
+        # Only the session's own process: a root caller may be a short-lived helper.
+        if str(pid) == session["pid"]:
+            self._watch_session(conn, sender, self.args.session)
 
     @helpers.logging.log_exceptions
     @dbus.service.method("id.waydro.ContainerManager", in_signature='b', out_signature='')
@@ -338,7 +365,13 @@ def do_start(args, session):
         raise RuntimeError("Waydroid is not initialized")
 
     if "session" in args:
-        raise RuntimeError("Already tracking a session")
+        if tools.cella.session_process_alive(args.session):
+            raise RuntimeError("Already tracking a session")
+        logging.warning("Session %s is gone without stopping; stopping its container first",
+                        args.session.get("pid", "?"))
+        stop(args, quit_session=False)
+        if "session" in args:
+            del args.session
 
     prepare_drivers_once(args)
 
@@ -410,6 +443,7 @@ def do_start(args, session):
     helpers.lxc.start(args)
     services.hardware_manager.start(args)
 
+    session["pid_starttime"] = tools.cella.process_start_time(session["pid"]) or ""
     args.session = session
 
 def stop(args, quit_session=True):
@@ -421,6 +455,9 @@ def stop(args, quit_session=True):
     try:
         services.hardware_manager.stop(args)
         status = helpers.lxc.status(args)
+        if status == "FROZEN":
+            # Android's idle suspend freezes the container; thaw it so its processes can exit.
+            helpers.lxc.unfreeze(args)
         if status != "STOPPED":
             helpers.lxc.stop(args)
             while helpers.lxc.status(args) != "STOPPED":
@@ -455,7 +492,9 @@ def stop(args, quit_session=True):
             helpers.mount.umount_all(args, tools.config.defaults["data"])
 
         if "session" in args:
-            if quit_session:
+            # Signal the pid only while it is still the session: a stale number may belong to
+            # another process by now, and SIGUSR1 would end that one.
+            if quit_session and tools.cella.session_process_alive(args.session):
                 logging.info("Terminating session because the container was stopped")
                 with suppress(OSError):
                     os.kill(int(args.session["pid"]), signal.SIGUSR1)

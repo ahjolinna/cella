@@ -248,5 +248,37 @@ class PolicyTest(unittest.TestCase):
             self.assertTrue(cella.tools_config_stale(config, hook, base, "1.6.3-cella1"))
 
 
+
+class SessionProcessTest(unittest.TestCase):
+    def _proc(self, root, pid, comm, starttime):
+        d = pathlib.Path(root) / str(pid)
+        d.mkdir()
+        rest = ["S"] + ["0"] * 18 + [str(starttime)] + ["0"] * 30
+        (d / "stat").write_text("{} ({}) {}\n".format(pid, comm, " ".join(rest)))
+
+    def test_process_start_time(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._proc(root, 4242, "python3 (x) y", 98765)
+            self.assertEqual(cella.process_start_time(4242, root), "98765")
+            self.assertIsNone(cella.process_start_time(4243, root))
+            self.assertIsNone(cella.process_start_time("", root))
+
+    def test_own_process_has_a_start_time(self):
+        import os
+        self.assertTrue(cella.process_start_time(os.getpid()))
+
+    def test_session_process_alive(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._proc(root, 4242, "python3", 98765)
+            alive = cella.session_process_alive
+            self.assertTrue(alive({"pid": "4242", "pid_starttime": "98765"}, root))
+            # The pid now belongs to another process: the session is gone.
+            self.assertFalse(alive({"pid": "4242", "pid_starttime": "11111"}, root))
+            self.assertFalse(alive({"pid": "4243", "pid_starttime": "98765"}, root))
+            # Tracked by an older cella, without a start time: the pid alone decides.
+            self.assertTrue(alive({"pid": "4242"}, root))
+            self.assertFalse(alive({"pid": "4243"}, root))
+
+
 if __name__ == "__main__":
     unittest.main()

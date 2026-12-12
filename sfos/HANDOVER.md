@@ -1,6 +1,6 @@
 # cella on Sailfish OS: handover
 
-Written 2026-12-12, for cella 1.6.3-6 on the Galaxy Tab S6 Lite 2022 port (gta4xlve, Sailfish OS 5.3.0.25,
+Written 2026-12-12, for cella 1.6.3-7 on the Galaxy Tab S6 Lite 2022 port (gta4xlve, Sailfish OS 5.3.0.25,
 hybris on an Android 17 vendor).
 
 - `README.md` says what cella does for its users.
@@ -15,7 +15,7 @@ hybris on an Android 17 vendor).
 
 **On the tablet (2026-12-12):**
 
-- cella 1.6.3-6 + cella-oneback (RPMs; `rpm -V` clean; the installed `tools/` match this tree).
+- cella 1.6.3-7 + cella-oneback (RPMs; `rpm -V` clean; the installed `tools/` match this tree).
 - The Android 17 guest images are from build 11:
   - system 3f2b1684dfb839d7…, vendor 7ba4c765a6d2c446…
   - in `/home/waydroid/cella-images`, which `/etc/waydroid-extra/images` links to; copied by hand, not
@@ -50,6 +50,7 @@ A test notification "cella-test8 / forwarding-test-8" may still sit in the owner
 - Local branch `cella`, made from `main` = upstream Waydroid a1a1936 (`UPSTREAM`):
   - 8abb9c7 `sfos/image`: build cella's Android 17 guest image
   - 3206cef cella: Waydroid soft fork for Sailfish OS (1.6.3-6); this includes the owner's earlier WIP
+  - 3880253 sfos: developer handover
 - `origin` is github.com/waydroid/waydroid: **never push there**.
 - No push or fork anywhere unless the owner asks.
 - Commit only when asked, as `ahjolinna <6993072+ahjolinna@users.noreply.github.com>` without a
@@ -120,7 +121,7 @@ cella launch ──► systemctl --user start cella-session.service ──► ce
 python3 -m unittest discover -s tests
 ```
 
-- 37 tests at 1.6.3-6. Two are skipped without `CELLA_TEST_APK`.
+- 40 tests at 1.6.3-7. Two are skipped without `CELLA_TEST_APK`.
 - `CELLA_TEST_APK=<aurora apk> CELLA_TEST_APK_SHA256=<its cert sha256>` runs the real-APK verifier
   tests.
 - `tests/test_apk.py` uses the host's `cryptography` for the RSA cases (skipped without it).
@@ -151,8 +152,8 @@ sh rpm/build-rpm.sh
 **Deploy to the tablet** (root SSH over USB, debug image; scp doesn't work, so pipe through cat):
 
 ```
-for f in cella-1.6.3-6.noarch.rpm cella-oneback-1.6.3-6.noarch.rpm; do dssh "cat > /tmp/$f" < rpm/out/$f; done
-dssh 'rpm -Uvh --replacepkgs /tmp/cella-1.6.3-6.noarch.rpm /tmp/cella-oneback-1.6.3-6.noarch.rpm; rm -f /tmp/cella-*.rpm; rpm -V cella cella-oneback'
+for f in cella-1.6.3-7.noarch.rpm cella-oneback-1.6.3-7.noarch.rpm; do dssh "cat > /tmp/$f" < rpm/out/$f; done
+dssh 'rpm -Uvh --replacepkgs /tmp/cella-1.6.3-7.noarch.rpm /tmp/cella-oneback-1.6.3-7.noarch.rpm; rm -f /tmp/cella-*.rpm; rpm -V cella cella-oneback'
 dssh 'systemctl restart waydroid-container.service'      # only while Android is stopped
 ```
 
@@ -257,6 +258,22 @@ HALIUM_17 by itself.
   belongs to Settings.
 - **Don't strace the container's composer**: debuggerd can't ptrace it, crash_dump sends SIGPIPE, the
   composer dies and Android restarts.
+- **A session can end without calling Stop** (SIGKILL, OOM, crash). Before 1.6.3-7 the container
+  service then kept tracking it: Android stayed up, usually frozen, and every later `Start` failed with
+  `Already tracking a session`. This happened from 2026-12-09 21:42 (a test session killed by hand) to
+  2026-12-12, when Settings › Start silently did nothing. Upstream Waydroid behaves the same.
+  1.6.3-7 fixes it in three places:
+  - the container service watches the session's system-bus connection and stops Android when it
+    goes away (only for a Start called by the session's own process)
+  - `do_start` stops a tracked session whose process is gone (pid + start time, `session_process_alive`)
+  - `stop` thaws a FROZEN container before `lxc-stop -k`, and sends SIGUSR1 only while the pid is
+    still that session
+  The session exits 1 when the container refuses it, so `cella-session.service` shows failed, and the
+  page says "Android did not start". On an older cella, recover with the container's `Unfreeze`, then
+  `Stop false`: `false` keeps Stop from signalling the old pid, which may belong to another process by
+  then. Tested on the tablet 2026-12-12: SIGKILL of a running session stops Android within 1 s, a
+  root-registered session with a dead pid is cleaned up by the next Start, and a frozen Android
+  stops normally.
 - **Notifications** are forwarded only if `persist.waydroid.forward_notifications=true` at the guest's boot
   (WayDroidService.onStart). Notifications posted as root are refused (NameNotFoundException "root"):
   test as uid 2000 (§6).
@@ -299,20 +316,17 @@ There's no single hog, which is why the session stays warm.
 ## 7. Open items and ideas
 
 - **Owner to check** Settings › cella by eye, and swipe the leftover test notification.
-- **A session that dies without calling Stop** (SIGKILL, OOM, crash) stays tracked by the container
-  service. The next `Start` then fails with `RuntimeError: Already tracking a session` until someone
-  calls the container's `Stop`. Upstream Waydroid does the same.
-  - It happened for real: a test session killed by hand on 2026-12-09 21:42 left Android FROZEN and
-    tracked for 3 days, and on 2026-12-12 Settings › Start did nothing visible. The session unit started,
-    got the error and exited 0, and the page fell back to "stopped".
-  - Recovery: `GetSession` shows a `pid` with no process; then call the container's `Unfreeze` and
-    `Stop false`. A frozen container doesn't die from `lxc-stop -k`. With `false`, Stop doesn't send
-    SIGUSR1 to the old pid, which may belong to another process by then.
-  - To fix in code:
-    - in `do_start`, when `args.session["pid"]` no longer exists, stop the old session first (unfreeze
-      before the stop)
-    - in `stop`, signal the pid only if it is still that session
-    - make the session exit non-zero when the container refuses it, so the unit shows failed
+- **Rotation, the Sailfish keyboard, copy & paste** (owner's request 2026-12-12; findings in the port's
+  research.md item 35).
+  - Rotation: Android has the accelerometer, but auto-rotate is off; set `accelerometer_rotation` at
+    unlock. AAS works the same way: Android rotates from Sailfish's sensors, and the window reports its
+    orientation with wl_surface.set_buffer_transform, which becomes lipstick's contentOrientation. cella's
+    xdg windows go through XdgWindowWrapper, which rotates the item by that transform. Test whether the
+    status bar and edge swipes follow too (research.md item 35).
+  - Keyboard: the same design as AAS (seen on the JP26): a keyless Android IME in the guest, plus a
+    bridge in the session that speaks Maliit's D-Bus protocol (uiserver1/inputcontext1) to maliit-server.
+    The keyboard's paste key then pastes Sailfish text into Android.
+  - Clipboard: the guest already uses wl_data_device through the hwcomposer, as AAS does; test it first.
 - **Ship the Android 17 images with the port.** They aren't packaged: an RPM (~1.6 GB), a first-run
   download, or a manual copy. The owner decides. Without them `cella init` falls back to Waydroid's
   images and SwiftShader.

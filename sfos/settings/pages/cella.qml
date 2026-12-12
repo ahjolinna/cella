@@ -20,6 +20,7 @@ Page {
     property bool sessionUp
     property bool androidReady
     property bool startRequested
+    property bool startFailed
     property double startRequestedAt
     property bool stopRequested
     property bool restartRequested
@@ -80,13 +81,16 @@ Page {
             { "type": "s", "value": "replace" }
         ], function() {}, function(error) {
             console.warn("cella: could not start", name, error)
-            if (name === sessionUnit)
+            if (name === sessionUnit) {
                 startRequested = false
+                startFailed = true
+            }
         })
     }
 
     function startAndroid() {
         startRequested = true
+        startFailed = false
         startRequestedAt = Date.now()
         startUnit(sessionUnit)
     }
@@ -111,6 +115,7 @@ Page {
     function poll() {
         session.typedCall("IsReady", [], function(ready) {
             sessionUp = true
+            startFailed = false
             if (ready && !androidReady)
                 updateInfo()
             androidReady = ready
@@ -124,7 +129,9 @@ Page {
                 restartRequested = false
                 startAndroid()
             } else if (startRequested && Date.now() - startRequestedAt > 20000) {
+                // The session never came up (it exits when the container refuses it).
                 startRequested = false
+                startFailed = true
             }
         })
         updateStore()
@@ -222,6 +229,16 @@ Page {
                 size: BusyIndicatorSize.Small
                 running: transitioning
                 visible: running
+            }
+
+            Label {
+                visible: startFailed && androidState === "stopped"
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.highlightColor
+                text: qsTr("Android did not start. Details are in /var/lib/waydroid/waydroid.log.")
             }
 
             Item { width: 1; height: Theme.paddingLarge }

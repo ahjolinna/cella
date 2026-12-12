@@ -3,7 +3,7 @@
 # Build with rpm/build-rpm.sh (needs sfos/oneback/build.sh to have made the OneBack APK first).
 Name:       cella
 Version:    1.6.3
-Release:    6
+Release:    7
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -132,6 +132,16 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sat Dec 12 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-7
+- A session that ended without stopping Android (killed or crashed) left the container running,
+  usually frozen, and every later start was refused with "Already tracking a session": Settings'
+  Start did nothing. The container service now stops Android as soon as the session's process
+  leaves the bus, and a start cleans up after a session whose process is gone.
+- Stopping thaws a frozen container first, and signals the old session only while its pid still
+  belongs to that session (pid and start time).
+- The session exits with an error when the container refuses it, and Settings > cella says when
+  Android did not start.
+
 * Wed Dec 09 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-6
 - Settings > cella (under Info): Android's version, API level and security patch, Start/Stop,
   Android's own settings, start at login, how long Android stays after the last app (2 minutes

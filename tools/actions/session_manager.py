@@ -216,7 +216,8 @@ def start(args, unlocked_cb=None, background=True):
             logging.error(e.get_dbus_message().splitlines()[-1])
         else:
             logging.error("WayDroid container is not listening")
-        sys.exit(0)
+        # Non-zero, so cella-session.service shows the failure.
+        sys.exit(1)
 
     def on_unlocked():
         global _ready

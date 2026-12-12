@@ -402,3 +402,31 @@ def watch_tick(seen, misses, elapsed, alive):
     if misses >= EXIT_MISSES:
         return True, misses, "stop"
     return True, misses, "wait"
+
+
+def process_start_time(pid, proc="/proc"):
+    """The kernel's start time of process pid (field 22 of /proc/<pid>/stat), or None if it is gone.
+
+    A pid and its start time name one process: the number alone can belong to another process
+    later on.
+    """
+    try:
+        with open("{}/{}/stat".format(proc, int(pid))) as f:
+            data = f.read()
+    except (OSError, ValueError):
+        return None
+    # The command name (field 2) may contain spaces and parentheses: count from the last ")".
+    fields = data.rpartition(")")[2].split()
+    return fields[19] if len(fields) > 19 else None
+
+
+def session_process_alive(session, proc="/proc"):
+    """True while the process that started session (its "pid" and "pid_starttime") still runs.
+
+    A session tracked without a recorded start time counts as alive while its pid exists.
+    """
+    started = process_start_time(session.get("pid", ""), proc)
+    if started is None:
+        return False
+    recorded = session.get("pid_starttime", "")
+    return not recorded or started == recorded
