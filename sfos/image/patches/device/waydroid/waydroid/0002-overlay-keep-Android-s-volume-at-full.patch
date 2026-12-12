@@ -1,0 +1,31 @@
+From 2ad208f5d0ae18ce833d60da4a523cbe4fef65a1 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:44:34 +0200
+Subject: [PATCH] overlay: keep Android's volume at full
+
+The host owns the volume. Sailfish OS's volume keys and audio policy set the
+level of Android's PulseAudio stream, and the keys never reach Android, so
+Android's own media volume only quietened everything first: it sat at 5 of
+15 while Sailfish's was at its top. config_useFixedVolume keeps every
+Android stream at full and hides Android's volume controls.
+---
+ overlay/frameworks/base/core/res/res/values/config.xml | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/overlay/frameworks/base/core/res/res/values/config.xml b/overlay/frameworks/base/core/res/res/values/config.xml
+index e282c53..55d4754 100644
+--- a/overlay/frameworks/base/core/res/res/values/config.xml
++++ b/overlay/frameworks/base/core/res/res/values/config.xml
+@@ -31,4 +31,9 @@
+ 
+     <!-- The host owns the lock screen. A guest keyguard only blocks app windows after a wake. -->
+     <bool name="config_disableLockscreenByDefault">true</bool>
++
++    <!-- The host owns the volume: Sailfish OS's volume keys and audio policy set the level of
++         Android's PulseAudio stream. Android's own volume stays at full, so it doesn't quiet
++         everything first (it sat at 5 of 15 while Sailfish's was at its top). -->
++    <bool name="config_useFixedVolume">true</bool>
+ </resources>
+-- 
+2.56.1
+
