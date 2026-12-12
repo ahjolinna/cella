@@ -196,7 +196,8 @@ sh ~/Projects/sailfishos-gta4xlve/scripts/watch-build.sh cella-build 'cella-a17-
 - The first Soong analysis reaches 23–25 GB. Run it only when the owner says they're away, with
   `GOMEMLIMIT=24GiB GOGC=100` and `GUARD_GB=1`. Otherwise use 18GiB/50 and `GUARD_GB=4`.
 - The build/soong patch puts GOMEMLIMIT/GOGC on soong_build's command line. **Incremental builds must pass
-  the values of the last full build (24GiB/100)**, or the whole analysis runs again.
+  the values of the last full build**, or the whole analysis runs again: 18GiB/50 since build 13
+  (2026-12-12, the sensors change re-ran the analysis; before that 24GiB/100).
 - `build.sh` exports `SOONG_NINJA=ninja`: siso read 15.6 GB of inputs from the HDD at 17 MB/s and sat at
   17 GB RSS.
 - Use `--security-opt label=disable`, not `:z`: the relabel takes minutes on the HDD.
@@ -316,17 +317,91 @@ There's no single hog, which is why the session stays warm.
 ## 7. Open items and ideas
 
 - **Owner to check** Settings › cella by eye, and swipe the leftover test notification.
-- **Rotation, the Sailfish keyboard, copy & paste** (owner's request 2026-12-12; findings in the port's
-  research.md item 35).
-  - Rotation: Android has the accelerometer, but auto-rotate is off; set `accelerometer_rotation` at
-    unlock. AAS works the same way: Android rotates from Sailfish's sensors, and the window reports its
-    orientation with wl_surface.set_buffer_transform, which becomes lipstick's contentOrientation. cella's
-    xdg windows go through XdgWindowWrapper, which rotates the item by that transform. Test whether the
-    status bar and edge swipes follow too (research.md item 35).
-  - Keyboard: the same design as AAS (seen on the JP26): a keyless Android IME in the guest, plus a
-    bridge in the session that speaks Maliit's D-Bus protocol (uiserver1/inputcontext1) to maliit-server.
-    The keyboard's paste key then pastes Sailfish text into Android.
-  - Clipboard: the guest already uses wl_data_device through the hwcomposer, as AAS does; test it first.
+- **Rotation, the Sailfish keyboard, copy & paste** (owner's request 2026-12-12; research in the
+  port's notes/research.md item 35). **On the tablet since 2026-12-12 (guest build 12, cella
+  1.6.3-8). The checks that need no screen pass; the screen tests are still to do.** Passed:
+  cella.keyboard installed and set as the IME, `service check cellakeyboard` finds it,
+  `waydroid.display_rotation=0`, and accelerometer_rotation went 0 → 1 with an unset (dynamic) lock.
+  To revert the guest: build 11's images are /home/waydroid/cella-images/{system,vendor}.img.11.
+  2026-12-12 owner test: **typing works** after one fix; **rotation needs guest build 13**.
+  - Keyboard: maliit-server sent every letter back, but the bridge's binder call into Android
+    raised OverflowError and maliit dropped it without a log. gbinder-python's append_int32 takes
+    an *unsigned* int, and commits carry cursorPos -1. Fixed by masking with 0xFFFFFFFF (Android
+    reads it back signed); a failed call is now logged as an error. `CELLA_KEYBOARD_TRACE=1` in
+    the session's environment (`systemctl --user set-environment`) logs each call by name and
+    text length, never the text. maliit's "An inactive plugin is misbehaving - tried to show a
+    window!" appears with Android fields but did not stop typing.
+  - Rotation: sensorfw delivers real accelerometer data (checked against its D-Bus `xyz`), but
+    the A17 guest ran AOSP's example AIDL sensor HAL (com.android.hardware.sensors in device.mk,
+    taken over from the WayDroid-ATV fork). Android's sensorservice prefers AIDL, so it never used
+    the host's waydroid-sensord (HIDL android.hardware.sensors@1.0) and saw a fixed face-up
+    accelerometer (0, 0, 9.80): every Android sensor was fake. Build 13 restores upstream Waydroid's
+    setup: the device manifest declares sensors@1.0, and the stub service
+    hardware/waydroid/sensors (from waydroid/android_hardware_waydroid dev/lineage-23.2, Apache-2.0)
+    runs only with `waydroid.stub_sensors_hal`, which cella sets when waydroid-sensord is missing.
+    SELinux is disabled in the guest, so no policy is needed.
+  - Build 13 deployed 2026-12-12 19:43 (build 12 kept as *.img.12): Android gets the real sensors
+    ("SensorFW … The Waydroid Project") and **rotation works** (owner). Open bug: lying the tablet
+    flat turns Android back to portrait while lipstick stays landscape (Aurora then shows a ~618 px
+    column). Cause: waydroid-sensord SensorFW.cpp GetOrientationEvent maps every unknown PoseData
+    (FaceUp, FaceDown, Undefined) to 0 (`default: *degree = 0`); same in upstream HEAD, no upstream
+    issue. Fixed in sfos/waydroid-sensors: upstream HEAD 88c3536b (2026-10-27) plus
+    0001-SensorFW-no-device-orientation-event-when-flat.patch (no event for those, so Android
+    keeps its rotation). `sh sfos/waydroid-sensors/build.sh` builds it in the 5.3 builder (zypper
+    installs cmake and the devel packages). 0.2.0+git20261027-1.cella replaced Chum's
+    0.2.0+git2-1.2.1.bso on the tablet 2026-12-12 21:56; revert with Chum's package via
+    `zypper in --oldpackage`. Not yet tested by the owner. Worth sending upstream.
+  - Aurora Store narrows to a ~618 px column in landscape only while a keyboard is open (owner).
+    Same with Android's own LatinIME (A/B test 2026-12-12), and the IME window is right
+    (frame [0,620][2000,1200]); Aurora's window stays 2000x1200. Aurora's own layout reacting to
+    the keyboard; Firefox uses the full width. Not a cella bug.
+  - WebView pages are blank (e.g. YouTube's first-run policy dialog). The renderer logs
+    `memfd_set_prot_region(...): F_GET_SEALS failed: Invalid argument` after `readlink(/proc/self/fd/N)
+    failed: Operation not permitted`. A17 libcutils is_memfd_fd() assumes memfd when the sandbox
+    refuses readlink, but this guest uses ashmem (use_memfd() is false: no memfd_class SELinux
+    capability, vendor API < 202604), so ashmem_set_prot_region ran memfd seal calls on an ashmem
+    fd. Fix in system/core (uncommitted): on EPERM, memfd iff fcntl(F_GET_SEALS) succeeds. Guest
+    build 14 (incremental, 18GiB/50). Alternative not taken: sys.use_memfd=true (the kernel has
+    F_SEAL_FUTURE_WRITE), which would change shared memory for every app.
+    Build 14 (27 min; the static libcutils relinks ~1400 targets) deployed 2026-12-12 22:55; the
+    tablet keeps builds 12 and 13 as *.img.12 / *.img.13 (build 11's removed). **WebView works**
+    (owner: YouTube's policy dialog shows; its "precondition check failed" went away after the
+    owner accepted the policy).
+  - Rotation, as AAS does it: Android rotates itself, and the window tells lipstick which way the
+    content faces.
+    - Guest: WayDroidService registers a rotation watcher (IWindowManager.watchRotation) and sets
+      `waydroid.display_rotation`.
+    - Guest hwcomposer: binds lipstick's `alien_manager` and adds an `alien_surface` to each xdg
+      toplevel. The home screen then uses its plain WindowWrapper, which follows the surface's
+      content orientation; XdgWindowWrapper would rotate the item instead. Each frame carries
+      `wl_surface.set_buffer_transform` as the hint: Sailfish qtwayland reads it as
+      contentOrientation and does not rotate the buffer. Mapping: Android 0/1/2/3 →
+      NORMAL/270/180/90. The protocol code is generated (protocol/alien-manager.xml, Jolla's
+      permissive licence) and #included into wayland-hwc.cpp, so Android.bp is unchanged and the
+      build stays incremental. `persist.waydroid.alien_surfaces=false` turns it off.
+    - Host: tools/cella.py rotation_settings() maps /lipstick/orientationLock (dynamic, portrait,
+      landscape, …) to Android's accelerometer_rotation/user_rotation. user_manager applies it at
+      unlock and on dconf's Notify, only when the guest has `waydroid.display_rotation`.
+    - To check: the sign of the mapping (status bar on the right edge?), touch after rotation,
+      covers of rotated apps.
+  - Keyboard, as AAS does it: a keyless Android input method plus a host bridge to maliit-server.
+    - sfos/keyboard: `cella.keyboard/.BridgeService` (build.sh, the same tools as OneBack). It finds
+      the host's binder service `cellakeyboard` with ServiceManager.checkService (hidden but
+      "unsupported", so apps may call it), sends the field's Qt hints, enter key, surrounding text
+      and rotation, and applies commit/preedit/key/selection. Its input view is a transparent strip
+      as tall as the Sailfish keyboard, so apps make room. Without the host service it switches to
+      Android's next keyboard.
+    - tools/services/keyboard_manager.py: registers `cellakeyboard`, connects peer-to-peer to
+      maliit-server (address from org.maliit.server on the session bus), exports
+      com.meego.inputmethod.inputcontext1 and calls uiserver1. Probed 2026-12-12: maliit-server
+      accepts the connection and calls the context back.
+    - cella installs keyboard.apk as a bundled app and then runs `ime enable` + `ime set` once.
+      Revert by hand: `ime set com.android.inputmethod.latin/.LatinIME` in the container.
+  - Copy & paste: the guest's ClipboardService already goes through WaydroidClipboard to the
+    hwcomposer's wl_data_device; still to test. The keyboard's paste key commits the Sailfish
+    clipboard.
+  - Uncommitted: cella (1.6.3-8), hardware/waydroid (hwcomposer), frameworks/waydroid
+    (WayDroidService). Export them as image patches once tested.
 - **Ship the Android 17 images with the port.** They aren't packaged: an RPM (~1.6 GB), a first-run
   download, or a manual copy. The owner decides. Without them `cella init` falls back to Waydroid's
   images and SwiftShader.
