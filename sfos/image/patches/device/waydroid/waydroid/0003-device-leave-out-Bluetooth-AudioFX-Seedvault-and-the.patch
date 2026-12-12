@@ -1,0 +1,120 @@
+From d94785bd3cf1f8a7d3f5a3ef51c8e5eb9535ce77 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 00:15:05 +0200
+Subject: [PATCH] device: leave out Bluetooth, AudioFX, Seedvault and the
+ updater
+
+cella's Android runs on a 4 GB tablet beside Sailfish OS, and a big game
+pushed everything into swap. These do nothing there:
+
+- Bluetooth: Sailfish OS owns the radio, and Android's sound reaches
+  Bluetooth headphones through Sailfish anyway. No HCI HAL, no manifest
+  entry, and the feature from handheld_core_hardware.xml is withdrawn
+  (cella_unavailable_features.xml), so system_server doesn't start the
+  Bluetooth stack.
+- LineageOS AudioFX: sound effects belong to Sailfish's side.
+- Seedvault: no Android backups here (vendor/lineage's new switch).
+  SettingsProvider's backup transport goes back to AOSP's local one.
+- WaydroidUpdater: cella builds and installs its own images.
+---
+ configs/cella_unavailable_features.xml             |  8 ++++++++
+ device.mk                                          | 14 ++++++--------
+ manifest.xml                                       |  9 ---------
+ .../SettingsProvider/res/values/config.xml         |  2 ++
+ 4 files changed, 16 insertions(+), 17 deletions(-)
+ create mode 100644 configs/cella_unavailable_features.xml
+
+diff --git a/configs/cella_unavailable_features.xml b/configs/cella_unavailable_features.xml
+new file mode 100644
+index 0000000..091a780
+--- /dev/null
++++ b/configs/cella_unavailable_features.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- cella: no Bluetooth in Android. Sailfish OS owns the radio, and Android's sound reaches
++     Bluetooth headphones through Sailfish anyway. handheld_core_hardware.xml declares the feature;
++     without it system_server doesn't start Android's Bluetooth stack ("No Bluetooth Service"). -->
++<permissions>
++    <unavailable-feature name="android.hardware.bluetooth" />
++    <unavailable-feature name="android.hardware.bluetooth_le" />
++</permissions>
+diff --git a/device.mk b/device.mk
+index 72bf7f6..2848a6b 100644
+--- a/device.mk
++++ b/device.mk
+@@ -14,6 +14,11 @@
+ # limitations under the License.
+ #
+ 
++# cella: no LineageOS AudioFX (Android's sound goes through Sailfish OS) and no Seedvault backup
++# (vendor/lineage's switch for it is cella's). Set before the Lineage config is inherited below.
++TARGET_EXCLUDES_AUDIOFX := true
++TARGET_EXCLUDES_SEEDVAULT := true
++
+ ifeq ($(PRODUCT_IS_ATV),true)
+ # Inherit from atv products.
+ $(call inherit-product, device/google/atv/products/atv_base.mk)
+@@ -57,10 +62,6 @@ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/configs/audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \
+     $(LOCAL_PATH)/configs/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
+ 
+-# Bluetooth HAL
+-PRODUCT_PACKAGES += \
+-    android.hardware.bluetooth@1.1-service.sim
+-
+ # Camera
+ USE_CAMERA_V4L2_HAL := true
+ 
+@@ -253,6 +254,7 @@ endif
+ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/configs/empty_permission.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions.disabled/empty_permission.xml \
+     frameworks/native/data/etc/handheld_core_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/handheld_core_hardware.xml \
++    $(LOCAL_PATH)/configs/cella_unavailable_features.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/cella_unavailable_features.xml \
+     frameworks/native/data/etc/android.hardware.audio.low_latency.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.audio.low_latency.xml \
+     frameworks/native/data/etc/android.hardware.camera.flash-autofocus.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.camera.flash-autofocus.xml \
+     frameworks/native/data/etc/android.hardware.camera.front.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.camera.front.xml \
+@@ -311,10 +313,6 @@ $(call inherit-product-if-exists, vendor/intel/proprietary/houdini/native_bridge
+ PRODUCT_SYSTEM_DEFAULT_PROPERTIES += persist.sys.nativebridge=1
+ endif
+ 
+-# Updater
+-PRODUCT_PACKAGES += \
+-    WaydroidUpdater
+-
+ # DocumentsUI
+ PRODUCT_PACKAGES += \
+     DocumentsUI
+diff --git a/manifest.xml b/manifest.xml
+index 031c793..5f93690 100644
+--- a/manifest.xml
++++ b/manifest.xml
+@@ -44,15 +44,6 @@ IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+             <instance>default</instance>
+         </interface>
+     </hal>
+-    <hal format="hidl">
+-        <name>android.hardware.bluetooth</name>
+-        <transport>hwbinder</transport>
+-        <version>1.1</version>
+-        <interface>
+-            <name>IBluetoothHci</name>
+-            <instance>default</instance>
+-        </interface>
+-    </hal>
+     <hal format="hidl">
+         <name>android.hardware.camera.provider</name>
+         <transport>hwbinder</transport>
+diff --git a/overlay/frameworks/base/packages/SettingsProvider/res/values/config.xml b/overlay/frameworks/base/packages/SettingsProvider/res/values/config.xml
+index 8986556..8378f04 100644
+--- a/overlay/frameworks/base/packages/SettingsProvider/res/values/config.xml
++++ b/overlay/frameworks/base/packages/SettingsProvider/res/values/config.xml
+@@ -24,4 +24,6 @@
+     <!-- Allow users to use both the on-screen keyboard, as well as a real
+          keyboard -->
+     <bool name="def_show_ime_with_hard_keyboard">true</bool>
++    <!-- AOSP's backup transport: LineageOS defaults to Seedvault's, which cella leaves out. -->
++    <string name="def_backup_transport" translatable="false">com.android.localtransport/.LocalTransport</string>
+ </resources>
+-- 
+2.56.1
+

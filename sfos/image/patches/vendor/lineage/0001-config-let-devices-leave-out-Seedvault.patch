@@ -1,0 +1,41 @@
+From 3dbefee351eff1f4e0c464f63be14638d2dd8609 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 00:15:05 +0200
+Subject: [PATCH] config: let devices leave out Seedvault
+
+As TARGET_EXCLUDES_AUDIOFX does for AudioFX: a device sets
+TARGET_EXCLUDES_SEEDVAULT := true before inheriting this file. cella's
+Android runs under Sailfish OS, which has its own backups.
+
+Change-Id: I75145d5fed3b186120366459e71414ea5013e94d
+---
+ config/common_mobile_full.mk | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/config/common_mobile_full.mk b/config/common_mobile_full.mk
+index 4de1d42..abbafa8 100644
+--- a/config/common_mobile_full.mk
++++ b/config/common_mobile_full.mk
+@@ -12,7 +12,6 @@ PRODUCT_PACKAGES += \
+     Etar \
+     Profiles \
+     Recorder \
+-    Seedvault \
+     Twelve
+ 
+ ifneq ($(PRODUCT_NO_CAMERA),true)
+@@ -20,6 +19,11 @@ PRODUCT_PACKAGES += \
+     Aperture
+ endif
+ 
++ifneq ($(TARGET_EXCLUDES_SEEDVAULT),true)
++PRODUCT_PACKAGES += \
++    Seedvault
++endif
++
+ ifneq ($(TARGET_EXCLUDES_AUDIOFX),true)
+ PRODUCT_PACKAGES += \
+     AudioFX
+-- 
+2.56.1
+
