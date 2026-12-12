@@ -1,10 +1,11 @@
 import gbinder
 import logging
 from tools import helpers
+import tools.cella
 from gi.repository import GLib
 
 
-INTERFACE = "lineageos.waydroid.IHardware"
+# Descriptor: tools.cella.aidl_interface(args, "IHardware")
 SERVICE_NAME = "waydroidhardware"
 
 TRANSACTION_enableNFC = 1
@@ -31,12 +32,14 @@ def add_service(args, enableNFC, enableBluetooth, suspend, reboot, upgrade, shut
             status, arg1 = reader.read_int32()
             ret = enableNFC(arg1 != 0)
             local_response.append_int32(0)
-            local_response.append_int32(ret)
+            local_response.append_int32(ret if isinstance(ret, int) else 0)
         elif code == TRANSACTION_enableBluetooth:
             status, arg1 = reader.read_int32()
             ret = enableBluetooth(arg1 != 0)
             local_response.append_int32(0)
-            local_response.append_int32(ret)
+            # An int on Android 13, a @nullable ParcelFileDescriptor on Android 17: 0 is "no"
+            # for the one and a null for the other. The callbacks return None (not implemented).
+            local_response.append_int32(ret if isinstance(ret, int) else 0)
         elif code == TRANSACTION_suspend:
             suspend()
             local_response.append_int32(0)
@@ -75,7 +78,8 @@ def add_service(args, enableNFC, enableBluetooth, suspend, reboot, upgrade, shut
                     SERVICE_NAME, status))
                 args.hardwareLoop.quit()
 
-    response = serviceManager.new_local_object(INTERFACE, response_handler)
+    response = serviceManager.new_local_object(
+        tools.cella.aidl_interface(args, "IHardware"), response_handler)
     args.hardwareLoop = GLib.MainLoop()
     binder_presence()
     status = serviceManager.add_presence_handler(binder_presence)

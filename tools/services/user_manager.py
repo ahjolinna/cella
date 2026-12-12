@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import logging
 import threading
+import tools.cella
 import tools.config
+import tools.helpers.ipc
 import tools.helpers.net
 from pathlib import Path
 from contextlib import suppress
@@ -32,11 +34,17 @@ def start(args, session, unlocked_cb=None):
         "com.android.inputmethod.latin",
         "com.android.settings",
         "com.google.android.gms",
+        # OneBack (the bundled Back button) opens from Settings > cella instead.
+        "dev.local.oneback",
         "org.lineageos.aperture",
+        "org.lineageos.audiofx",
         "org.lineageos.eleven",
         "org.lineageos.etar",
+        # Android 17 images: Glimpse and Twelve replace Gallery and Eleven.
+        "org.lineageos.glimpse",
         "org.lineageos.jelly",
-        "org.lineageos.recorder"
+        "org.lineageos.recorder",
+        "org.lineageos.twelve"
     ]
 
     def prepend_list(old_list, new_list):
@@ -104,7 +112,7 @@ def start(args, session, unlocked_cb=None):
                 showApp = True
                 break
 
-        if not showApp:
+        if not showApp or packageName in tools.cella.SHELL_PACKAGES:
             # Remove the desktop file if it exists and do not create a new one.
             desktop_file_path.unlink(missing_ok=True)
             return
@@ -116,31 +124,45 @@ def start(args, session, unlocked_cb=None):
 
         desktop_file.set_string("Desktop Entry", "Type", "Application")
         desktop_file.set_string("Desktop Entry", "Name", appInfo["name"])
-        desktop_file.set_string("Desktop Entry", "Exec", f"waydroid app launch {packageName}")
+        desktop_file.set_string("Desktop Entry", "Exec", f"cella launch {packageName}")
         desktop_file.set_string("Desktop Entry", "Icon", str(waydroid_data_icons_dir / f"{packageName}.png"))
         glib_key_file_prepend_string_list(desktop_file, "Desktop Entry", "Categories", ["X-WayDroid-App"])
         desktop_file.set_string_list("Desktop Entry", "X-Purism-FormFactor", ["Workstation", "Mobile"])
-        glib_key_file_prepend_string_list(desktop_file, "Desktop Entry", "Actions", ["app-settings"])
         if packageName in system_apps and not glib_key_file_has_value(desktop_file, "Desktop Entry", "NoDisplay"):
             desktop_file.set_boolean("Desktop Entry", "NoDisplay", True)
 
-        desktop_file.set_string("Desktop Action app-settings", "Name", "App Settings")
-        desktop_file.set_string("Desktop Action app-settings", "Exec", f"waydroid app intent android.settings.APPLICATION_DETAILS_SETTINGS package:{packageName}")
-        desktop_file.set_string("Desktop Action app-settings", "Icon", str(waydroid_data_icons_dir / "com.android.settings.png"))
+        with suppress(GLib.GError):
+            desktop_file.remove_group("Desktop Action app-settings")
+        desktop_file.set_string_list("Desktop Entry", "Actions", [])
+        for group, key, value in tools.cella.desktop_entry_keys(packageName):
+            desktop_file.set_string(group, key, value)
 
         desktop_file.save_to_file(str(desktop_file_path))
 
     def userUnlocked(uid):
         cfg = tools.config.load(args)
         logging.info("Android with user {} is ready".format(uid))
+        try:
+            tools.helpers.ipc.DBusContainerService().HideLineageShell()
+        except Exception as err:
+            logging.info("Could not hide the Lineage shell: {}".format(err))
+        try:
+            tools.helpers.ipc.DBusContainerService().InstallBundledApps()
+        except Exception as err:
+            logging.info("Could not install the bundled apps: {}".format(err))
 
         user_migration()
 
-        if cfg["waydroid"]["auto_adb"] == "True":
+        auto_adb = cfg["waydroid"]["auto_adb"] == "True"
+        platformService = IPlatform.get_service(args)
+        if platformService:
+            for namespace, key, value in tools.cella.unlock_settings(auto_adb):
+                platformService.settingsPutString(namespace, key, value)
+
+        if auto_adb:
             with suppress(RuntimeError):
                 tools.helpers.net.adb_connect(args)
 
-        platformService = IPlatform.get_service(args)
         if platformService:
             appsList = platformService.getAppsInfo()
             for app in appsList:

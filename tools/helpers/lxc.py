@@ -3,6 +3,7 @@
 import subprocess
 import os
 import logging
+import re
 import glob
 import shutil
 import signal
@@ -10,6 +11,7 @@ import stat
 import sys
 import time
 import platform
+import shlex
 import gbinder
 import tools.config
 import tools.helpers.run
@@ -52,6 +54,11 @@ def generate_nodes_lxc_config(args):
     make_entry("/dev/ion")
     make_entry("/dev/tty")
     make_entry("/dev/char", options="bind,create=dir,optional 0 0")
+    # Android 14 and later mount their APEXes on loop devices (Android 13 images had them
+    # flattened). apexd takes free ones through loop-control and makes their nodes itself.
+    # Not /dev/device-mapper: the host's own partitions can be on it, and pre-installed
+    # APEXes don't need it.
+    make_entry("/dev/loop-control")
 
     # Graphic dev nodes
     make_entry("/dev/kgsl-3d0")
@@ -172,6 +179,11 @@ def set_lxc_config(args):
     if get_apparmor_status(args):
         command = ["sed", "-i", "-E", "/lxc.aa_profile|lxc.apparmor.profile/ s/unconfined/{}/g".format(LXC_APPARMOR_PROFILE), lxc_path + "/config"]
         tools.helpers.run.user(args, command)
+    elif not os.path.isdir("/sys/kernel/security/apparmor"):
+        # No AppArmor in the kernel, so "unconfined" changes nothing. An LXC built without
+        # AppArmor support (Sailfish OS) refuses the whole config file over this key.
+        command = ["sed", "-i", "-E", "/^lxc\\.(aa_profile|apparmor\\.profile)\\s*=/d", lxc_path + "/config"]
+        tools.helpers.run.user(args, command)
 
     nodes = generate_nodes_lxc_config(args)
     config_nodes_tmp_path = args.work + "/config_nodes"
@@ -213,6 +225,20 @@ def generate_session_lxc_config(args, session):
     if not make_entry(session["waydroid_data"], "data", options="rbind 0 0"):
         raise OSError("Failed to bind userdata")
 
+    # Android's libcutils opens /dev/ashmem<boot_id>, which ueventd makes when it hears of the
+    # ashmem device. In the container it doesn't: an Android 17 image can't regenerate uevents on
+    # a kernel before 5.2. So bind the host's node under that name too. The boot id is the
+    # host's (it isn't namespaced), and changes every boot, hence here and not in config_nodes.
+    if os.path.exists("/dev/ashmem"):
+        try:
+            with open("/proc/sys/kernel/random/boot_id") as f:
+                boot_id = f.read().strip()
+        except OSError:
+            boot_id = ""
+        if re.fullmatch(r"[0-9a-f-]{36}", boot_id):
+            add_node_entry(nodes, "/dev/ashmem", "dev/ashmem" + boot_id, "none",
+                           "bind,create=file,optional 0 0", check=False)
+
     lxc_path = tools.config.defaults["lxc"] + "/waydroid"
     config_nodes_tmp_path = args.work + "/config_session"
     with open(config_nodes_tmp_path, "w") as f:
@@ -222,6 +248,10 @@ def generate_session_lxc_config(args, session):
 
 def make_base_props(args):
     def find_hal(hardware):
+        # A MAINLINE container does not see the host's /vendor (only Halium hosts bind it
+        # as /vendor_extra), so a hybris host's HALs there are no use to it.
+        if args.vendor_type == "MAINLINE":
+            return ""
         hardware_props = [
             "ro.hardware." + hardware,
             "ro.hardware",
@@ -266,7 +296,9 @@ def make_base_props(args):
     props.append("ro.adb.secure=1")
     props.append("ro.debuggable=0")
 
-    egl = tools.helpers.props.host_get(args, "ro.hardware.egl")
+    egl = ""
+    if args.vendor_type != "MAINLINE":
+        egl = tools.helpers.props.host_get(args, "ro.hardware.egl")
     dri, _ = tools.helpers.gpu.getDriNode(args)
 
     gralloc = find_hal("gralloc")
@@ -329,6 +361,13 @@ def make_base_props(args):
     # host for libEGL/GLES to work
     for k, v in tools.helpers.props.host_list(args, "ro.vendor.arm.egl.").items():
         props.append(k + "=" + v)
+
+    # The container runs on the host's kernel. A host whose kernel has the eBPF backports of a
+    # newer one says so with LineageOS's ro.bpf.kver_override (the Tab S6 Lite: 4.14 as
+    # 5.10.239). Android 15 and later need 4.19, so without it the guest's netbpfload fails.
+    kver_override = tools.helpers.props.host_get(args, "ro.bpf.kver_override")
+    if kver_override != "":
+        props.append("ro.bpf.kver_override=" + kver_override)
 
     if args.images_path not in tools.config.defaults["preinstalled_images_paths"]:
         props.append("waydroid.system_ota=" + args.system_ota)
@@ -453,12 +492,21 @@ ANDROID_ENV = {
     "BOOTCLASSPATH": "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/core-icu4j.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-atb-backward-compatibility.jar:/apex/com.android.conscrypt/javalib/conscrypt.jar:/apex/com.android.media/javalib/updatable-media.jar:/apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar:/apex/com.android.os.statsd/javalib/framework-statsd.jar:/apex/com.android.permission/javalib/framework-permission.jar:/apex/com.android.sdkext/javalib/framework-sdkextensions.jar:/apex/com.android.wifi/javalib/framework-wifi.jar:/apex/com.android.tethering/javalib/framework-tethering.jar"
 }
 
+def attach_argv(argv):
+    """The command part of an lxc-attach call.
+
+    Jolla's LXC 6.0.6 (Sailfish OS 5.3) execs the attached command without its last
+    argument. sh -c with a throwaway $0 after the script works whether or not that
+    argument is dropped.
+    """
+    return ["/system/bin/sh", "-c", "exec " + shlex.join(argv), "cella"]
+
 def android_env_attach_options(args):
     local_env = ANDROID_ENV.copy()
     # Include CLASSPATH env that was generated by Android
     command = ["lxc-attach", "-P", tools.config.defaults["lxc"],
-               "-n", "waydroid", "--clear-env", "--",
-               "/system/bin/cat" ,"/data/system/environ/classpath"]
+               "-n", "waydroid", "--clear-env", "--"]
+    command.extend(attach_argv(["/system/bin/cat", "/data/system/environ/classpath"]))
     allowed = ["CLASSPATH", "SYSTEMSERVER"]
     with suppress(Exception):
         p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -470,6 +518,26 @@ def android_env_attach_options(args):
                     local_env[k] = v
     env = [k + "=" + v for k, v in local_env.items()]
     return [x for var in env for x in ("--set-var", var)]
+
+def attach_exec(args, argv, unfreeze_if_frozen=False, capture=False):
+    """Run argv inside the container. Returns the CompletedProcess, or None.
+
+    stdout is kept only with capture=True."""
+    state = status(args)
+    if state == "FROZEN":
+        if not unfreeze_if_frozen:
+            return None
+        unfreeze(args)
+    elif state != "RUNNING":
+        logging.error("WayDroid container is {}".format(state))
+        return None
+    command = ["lxc-attach", "-P", tools.config.defaults["lxc"],
+               "-n", "waydroid", "--clear-env"]
+    command.extend(android_env_attach_options(args))
+    command.append("--")
+    command.extend(attach_argv(argv))
+    return subprocess.run(command, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                          stderr=subprocess.PIPE)
 
 def shell(args):
     state = status(args)

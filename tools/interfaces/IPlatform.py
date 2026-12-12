@@ -2,11 +2,12 @@ import gbinder
 import logging
 import time
 from tools import helpers
+import tools.cella
 from gi.repository import GLib
 import signal
 
 
-INTERFACE = "lineageos.waydroid.IPlatform"
+# Descriptor: tools.cella.aidl_interface(args, "IPlatform")
 SERVICE_NAME = "waydroidplatform"
 
 TRANSACTION_getprop = 1
@@ -24,8 +25,8 @@ TRANSACTION_settingsGetInt = 12
 TRANSACTION_launchIntent = 13
 
 class IPlatform:
-    def __init__(self, remote):
-        self.client = gbinder.Client(remote, INTERFACE)
+    def __init__(self, remote, interface):
+        self.client = gbinder.Client(remote, interface)
 
     def getprop(self, arg1, arg2):
         request = self.client.new_request()
@@ -321,7 +322,7 @@ def get_service(args):
         else:
             return None
 
-    return IPlatform(remote)
+    return IPlatform(remote, tools.cella.aidl_interface(args, "IPlatform"))
 
 # Like ServiceManager.wait() but can be interrupted
 def wait_for_manager(sm):

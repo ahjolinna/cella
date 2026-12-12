@@ -1,0 +1,404 @@
+# Copyright 2026 cella contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host policy for cella.
+
+The Lineage shell is still in the stock image. These rules keep it from
+being the thing the session shows. SystemUI stays installed; removing that
+package is the image work in a later phase.
+"""
+import glob
+import os
+import re
+import zipfile
+
+# Trebuchet, the Lineage setup wizard, and Jelly. Names that are absent on a
+# given image are ignored by pm.
+SHELL_PACKAGES = (
+    "com.android.launcher3",
+    "org.lineageos.setupwizard",
+    "org.lineageos.jelly",
+)
+
+# Read by the guest at boot, before any activity starts.
+BOOT_PROPS = (
+    "persist.waydroid.multi_windows=true",
+    "debug.sf.nobootanimation=1",
+)
+
+SAILFISH_RELEASE = "/etc/sailfish-release"
+
+# Sailfish OS. Lipstick takes a window's size, and so the area that receives
+# touch, from the buffer attached to it and ignores wp_viewport. Waydroid's
+# composer gives each toplevel a 1x1 background buffer scaled up by a viewport
+# and draws the app in a subsurface: the app shows, but no touch reaches it.
+# no_background_subsurface puts the app's buffer on the toplevel itself.
+# Multi-window mode keeps Android's freeform task size, a small window in the
+# middle of the screen, so the foreground app gets the single full-screen window.
+SAILFISH_PROPS = {
+    "persist.waydroid.multi_windows": "false",
+    "persist.waydroid.no_background_subsurface": "true",
+}
+
+
+def is_sailfish(release_file=SAILFISH_RELEASE):
+    return os.path.exists(release_file)
+
+
+def multi_windows(release_file=SAILFISH_RELEASE):
+    return not is_sailfish(release_file)
+
+
+def boot_props(sailfish=None):
+    """BOOT_PROPS, with SAILFISH_PROPS in place of the defaults on Sailfish OS."""
+    if sailfish is None:
+        sailfish = is_sailfish()
+    if not sailfish:
+        return BOOT_PROPS
+    keep = tuple(p for p in BOOT_PROPS if p.split("=", 1)[0] not in SAILFISH_PROPS)
+    return keep + tuple(key + "=" + value for key, value in SAILFISH_PROPS.items())
+
+
+# Namespaces of IPlatform.settingsPutString (lineageos.waydroid.Platform).
+SETTINGS_SECURE = 0
+SETTINGS_GLOBAL = 2
+
+
+def unlock_settings(auto_adb):
+    """Android settings to write once the user is unlocked, as (namespace, key, value).
+
+    adb stays off unless auto_adb is set. While it is on, Android shows a
+    "USB debugging connected" notification over the app.
+    """
+    return [(SETTINGS_GLOBAL, "adb_enabled", "1" if auto_adb else "0")]
+
+
+# APKs cella installs when the user is unlocked and the package is missing.
+BUNDLED_APPS_DIR = "/usr/share/cella/apps"
+BUNDLED_APPS = {
+    # The app's window hides the navigation bar, and Sailfish OS keeps every
+    # screen edge for its own gestures. OneBack's floating button is Back
+    # (sfos/oneback).
+    "dev.local.oneback": "oneback.apk",
+}
+# Accessibility services to turn on when cella installs their package. Only
+# then: a service the user switched off later stays off.
+BUNDLED_SERVICES = {
+    "dev.local.oneback": "dev.local.oneback/dev.local.oneback.BackService",
+}
+
+
+def with_service(enabled, service):
+    """enabled_accessibility_services with service added once."""
+    services = [s for s in (enabled or "").split(":") if s and s != "null"]
+    if service not in services:
+        services.append(service)
+    return ":".join(services)
+
+
+def desktop_entry_keys(package, sailfish=None):
+    """Extra desktop-file keys for an app, as (group, key, value).
+
+    Sailfish OS: lipstick finds an Android app's window, to raise it from the
+    launcher, by X-apkd-packageName. It compares that with the window's app id,
+    which Waydroid's composer sets to "waydroid.<package>". The container runs
+    outside Sailjail, so the launcher entry does too.
+    """
+    if sailfish is None:
+        sailfish = is_sailfish()
+    if not sailfish:
+        return []
+    return [
+        ("Desktop Entry", "X-apkd-packageName", "waydroid." + package),
+        ("X-Sailjail", "Sandboxing", "Disabled"),
+    ]
+
+# Package of Waydroid's own AIDL interfaces (IPlatform, IUserMonitor, ...) in the guest framework.
+# Waydroid's images up to lineage-20 use lineageos.waydroid. WayDroid-ATV's newer ports (cella's
+# Android 17 image) moved them to id.waydro.waydroid, which changes every interface descriptor, and
+# binder drops a transaction whose descriptor doesn't match.
+AIDL_PREFIX_LINEAGE = "lineageos.waydroid"
+AIDL_PREFIX_WAYDRO = "id.waydro.waydroid"
+_WAYDRO_CLASS = b"Lid/waydro/waydroid/IPlatform;"
+
+
+def _framework_files(rootfs):
+    # The interfaces are in framework.jar (and services.jar uses them). Read only these: the
+    # check runs at every container start.
+    fw = os.path.join(rootfs, "system", "framework")
+    files = []
+    for name in ("framework*.jar", "services.jar"):
+        files += sorted(glob.glob(os.path.join(fw, name)))
+    for name in ("framework*.vdex", "services.vdex"):
+        files += sorted(glob.glob(os.path.join(fw, "oat", "*", name)))
+    return files
+
+
+def aidl_prefix(rootfs):
+    """The guest's AIDL package, read from its framework dex (system/framework jars or vdex)."""
+    for path in _framework_files(rootfs):
+        try:
+            if path.endswith(".jar"):
+                with zipfile.ZipFile(path) as jar:
+                    for name in jar.namelist():
+                        if name.endswith(".dex") and _WAYDRO_CLASS in jar.read(name):
+                            return AIDL_PREFIX_WAYDRO
+            else:
+                with open(path, "rb") as f:
+                    if _WAYDRO_CLASS in f.read():
+                        return AIDL_PREFIX_WAYDRO
+        except (OSError, zipfile.BadZipFile):
+            continue
+    return AIDL_PREFIX_LINEAGE
+
+
+def tools_config_stale(lxc_config, post_stop_script, base_prop, version):
+    """True when other tools wrote the container's config: a different install (the LXC post-stop
+    hook's path) or version (waydroid.tools_version in waydroid_base.prop). cella has no upgrade
+    command, so a package update or a switch from Chum's waydroid relies on this check."""
+    try:
+        with open(lxc_config) as f:
+            config = f.read().splitlines()
+    except OSError:
+        return False  # not initialized: init writes it
+    if "lxc.hook.post-stop = " + post_stop_script not in config:
+        return True
+    try:
+        with open(base_prop) as f:
+            props = f.read().splitlines()
+    except OSError:
+        return True
+    return "waydroid.tools_version=" + version not in props
+
+
+def framework_key(rootfs):
+    """Size and mtime of the guest's framework.jar, to notice a new system image."""
+    try:
+        st = os.stat(os.path.join(rootfs, "system", "framework", "framework.jar"))
+    except OSError:
+        return ""
+    return "%d:%d" % (st.st_size, int(st.st_mtime))
+
+
+def aidl_interface(args, name):
+    """Descriptor of one of Waydroid's interfaces, e.g. aidl_interface(args, "IPlatform")."""
+    prefix = getattr(args, "AIDL_PREFIX", None) or AIDL_PREFIX_LINEAGE
+    return prefix + "." + name
+
+
+# Android's home screen. cella disables the Lineage launcher, so the HOME activity is Settings'
+# placeholder, FallbackHome: Back on the app's first screen brings it to the front. It shows a
+# spinning "starting" bar, and a guest without the host GPU redraws that on the CPU every frame.
+# The app's process stays cached behind it, so a process check alone kept such sessions running.
+HOME_ACTIVITIES = ("com.android.settings/.FallbackHome",)
+HOME_PACKAGES = ("com.android.launcher3",)
+
+# Run in the container with the package as $1. Fails when the app's process is gone, otherwise
+# prints the top resumed activity (about 13 ms of system_server CPU).
+APP_FRONT_SCRIPT = ('pidof "$1" >/dev/null || exit 1; '
+                    'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity; exit 0')
+
+# Android 13 prints e.g. "topResumedActivity=ActivityRecord{27710b0 u0 com.android.settings/.FallbackHome} t5}".
+_TOP_RESUMED = re.compile(r"topResumedActivity=ActivityRecord\{\S+ u\d+ ([^\s/}]+)/([^\s}]+)")
+
+
+def home_in_front(dump):
+    """True when the top resumed activity in APP_FRONT_SCRIPT's output is Android's home."""
+    match = _TOP_RESUMED.search(dump or "")
+    if not match:
+        return False
+    package, activity = match.groups()
+    if activity.startswith(package + "."):
+        activity = activity[len(package):]
+    return package + "/" + activity in HOME_ACTIVITIES or package in HOME_PACKAGES
+
+
+WATCH_SECONDS = 2
+LAUNCH_TIMEOUT_SECONDS = 20
+# After the last app closes, Android keeps running this long by default (Android's own
+# idle suspend freezes it meanwhile), so an app opened again, or a Back press
+# undone, starts in about a second instead of a 30 s boot. The user chooses it in
+# Settings (keep_running).
+IDLE_SECONDS = 120
+# The session runs in this user unit (sfos/systemd), not in the process the launcher started
+# for the first app: that process exits when its app is in front, so the next tap on any app
+# icon starts a new launch. Settings' Start button and the start at login use the same unit.
+SESSION_UNIT = "cella-session.service"
+# Two missed polls after the process has been seen, so one pidof blip
+# does not tear the session down.
+EXIT_MISSES = 2
+
+_PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
+
+
+def valid_package(name):
+    return bool(name) and _PACKAGE.fullmatch(name) is not None
+
+
+def vendor_for_arch(arch, override=None):
+    """x86 tests use the mainline vendor image. Phones use Halium 13."""
+    if override:
+        return override
+    if arch.startswith("x86"):
+        return "MAINLINE"
+    return "HALIUM_13"
+
+
+# The user's settings, written by the Settings page (sfos/settings) with Nemo.Configuration.
+SETTINGS_PATH = "/apps/cella/"
+SETTING_DEFAULTS = {
+    "keep_running": IDLE_SECONDS,  # seconds after the last app closes; -1: until stopped
+    "start_at_boot": False,
+    "notifications": True,
+}
+
+
+def parse_gvariant(text):
+    """A value `dconf read` printed: bool, int, float or str; None for an unset key."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    if text in ("true", "false"):
+        return text == "true"
+    parts = text.split(" ", 1)
+    if len(parts) == 2 and parts[0] in ("byte", "int16", "uint16", "int32", "uint32",
+                                        "int64", "uint64", "double"):
+        text = parts[1]
+    if text[:1] in "'\"" and text[-1:] == text[:1] and len(text) >= 2:
+        return text[1:-1]
+    for kind in (int, float):
+        try:
+            return kind(text)
+        except ValueError:
+            pass
+    return text
+
+
+def read_setting(name, read=None):
+    """The user's setting name, or its default when unset or unreadable."""
+    default = SETTING_DEFAULTS[name]
+    if read is None:
+        read = _dconf_read
+    value = parse_gvariant(read(SETTINGS_PATH + name))
+    if value is None or type(value) is str:
+        return default
+    if isinstance(default, bool):
+        return value if isinstance(value, bool) else default
+    if isinstance(value, bool):
+        return default
+    return int(value)
+
+
+def _dconf_read(key):
+    import subprocess
+    try:
+        return subprocess.run(["dconf", "read", key], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=5).stdout.decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def forward_notifications_prop(read=None):
+    """persist.waydroid.forward_notifications for the user's notifications setting.
+
+    Android's WayDroidService reads it once at boot. Turning notifications off applies at once
+    too: the session drops what Android still sends (notification_manager).
+    """
+    return "true" if read_setting("notifications", read) else "false"
+
+
+def idle_seconds(keep_running, start_at_boot):
+    """How long the session keeps Android after the last app closes; None: until stopped.
+
+    A session the user starts at login is there for notifications and fast first launches, so it
+    never stops by itself.
+    """
+    if start_at_boot or keep_running < 0:
+        return None
+    return keep_running
+
+
+# What Settings shows about the image, read from its build.prop at each container start.
+ANDROID_INFO_PROPS = {
+    "release": ("ro.build.version.release_or_codename", "ro.build.version.release"),
+    "sdk": ("ro.build.version.sdk",),
+    "security_patch": ("ro.build.version.security_patch",),
+}
+
+
+def android_info(build_prop):
+    props = {}
+    for line in build_prop.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            props.setdefault(key.strip(), value.strip())
+    info = {}
+    for name, keys in ANDROID_INFO_PROPS.items():
+        info[name] = next((props[k] for k in keys if props.get(k)), "")
+    return info
+
+
+# A store that may install apps without asking: Aurora Store's "preload" build, which asks for
+# INSTALL_PACKAGES and DELETE_PACKAGES, made a privileged system app (store_manager). Only Aurora's
+# own release, signed with Aurora's key (fingerprint published in its README), is accepted.
+STORE = {
+    "package": "com.aurora.store",
+    "name": "Aurora Store",
+    "project": 6922885,  # gitlab.com/AuroraOSS/AuroraStore
+    "asset": re.compile(r"AuroraStore-preload-[0-9][0-9A-Za-z.]*\.apk"),
+    "cert_sha256": "4c626157ad02bda3401a7263555f68a79663fc3e13a4d4369a12570941aa280f",
+    "permissions": ("android.permission.INSTALL_PACKAGES", "android.permission.DELETE_PACKAGES"),
+    "app_dir": "AuroraStore",
+}
+_UPLOAD_LINK = re.compile(r"\[([^\]\s]+)\]\((/uploads/[0-9a-f]{32}/([^)\s/]+))\)")
+
+
+def store_release(releases, store=STORE):
+    """(version, URL) of the store APK in the newest release that has one, or None.
+
+    releases is GitLab's release list (newest first). Aurora links its APKs in the release
+    notes as project uploads.
+    """
+    for release in releases if isinstance(releases, list) else []:
+        if not isinstance(release, dict) or release.get("upcoming_release"):
+            continue
+        links = []
+        for name, path, file_name in _UPLOAD_LINK.findall(str(release.get("description") or "")):
+            if name == file_name:
+                links.append((name, "https://gitlab.com/-/project/{}{}".format(
+                    store["project"], path)))
+        for link in (release.get("assets") or {}).get("links") or []:
+            url = str(link.get("direct_asset_url") or link.get("url") or "")
+            links.append((str(link.get("name") or ""), url))
+        for name, url in links:
+            if store["asset"].fullmatch(name) and url.startswith("https://gitlab.com/"):
+                return str(release.get("tag_name") or ""), url
+    return None
+
+
+def privapp_permissions_xml(package, permissions):
+    lines = ['<?xml version="1.0" encoding="utf-8"?>',
+             "<!-- Written by cella (Settings > cella). -->",
+             "<permissions>",
+             '    <privapp-permissions package="{}">'.format(package)]
+    lines += ['        <permission name="{}"/>'.format(p) for p in permissions]
+    lines += ["    </privapp-permissions>", "</permissions>", ""]
+    return "\n".join(lines)
+
+
+def watch_tick(seen, misses, elapsed, alive):
+    """One poll of the foreground app.
+
+    Returns (seen, misses, action) where action is "wait" or "stop".
+    """
+    if alive:
+        return True, 0, "wait"
+    if not seen:
+        if elapsed >= LAUNCH_TIMEOUT_SECONDS:
+            return False, misses, "stop"
+        return False, misses, "wait"
+    misses += 1
+    if misses >= EXIT_MISSES:
+        return True, misses, "stop"
+    return True, misses, "wait"

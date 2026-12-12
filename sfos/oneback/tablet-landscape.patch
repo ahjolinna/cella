@@ -1,0 +1,30 @@
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -61,5 +61,5 @@
+     <string name="g_release">… then let go</string>
+     <string name="g_release_does">Hide it for the time set below</string>
+     <string name="g_landscape">Landscape</string>
+-    <string name="g_landscape_does">Hidden automatically</string>
++    <string name="g_landscape_does">Hidden automatically on phones</string>
+ </resources>
+--- a/src/dev/local/oneback/BackService.java
++++ b/src/dev/local/oneback/BackService.java
+@@ -219,11 +219,15 @@
+         if (button.isAttachedToWindow()) wm.updateViewLayout(button, lp);
+     }
+ 
+-    /** Visible only in portrait, and not while hidden by a long press. */
++    /**
++     * Not shown while hidden by a long press. Phones hide it in landscape, where games and video
++     * play. Tablets (smallest width 600dp and up) are used in landscape too, so they keep it.
++     */
+     private void updateVisibility() {
+         if (button == null) return;
+-        boolean landscape = getResources().getConfiguration().orientation
+-                == Configuration.ORIENTATION_LANDSCAPE;
++        Configuration c = getResources().getConfiguration();
++        boolean landscape = c.orientation == Configuration.ORIENTATION_LANDSCAPE
++                && c.smallestScreenWidthDp < 600;
+         button.setVisibility(landscape || hiddenByLongPress ? View.GONE : View.VISIBLE);
+     }
+ 

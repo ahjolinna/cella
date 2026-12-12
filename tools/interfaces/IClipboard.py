@@ -1,10 +1,11 @@
 import gbinder
 import logging
 from tools import helpers
+import tools.cella
 from gi.repository import GLib
 
 
-INTERFACE = "lineageos.waydroid.IClipboard"
+# Descriptor: tools.cella.aidl_interface(args, "IClipboard")
 SERVICE_NAME = "waydroidclipboard"
 
 TRANSACTION_sendClipboardData = 1
@@ -44,7 +45,8 @@ def add_service(args, sendClipboardData, getClipboardData):
                     SERVICE_NAME, status))
                 args.clipboardLoop.quit()
 
-    response = serviceManager.new_local_object(INTERFACE, response_handler)
+    response = serviceManager.new_local_object(
+        tools.cella.aidl_interface(args, "IClipboard"), response_handler)
     args.clipboardLoop = GLib.MainLoop()
     binder_presence()
     status = serviceManager.add_presence_handler(binder_presence)

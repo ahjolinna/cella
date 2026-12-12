@@ -4,6 +4,8 @@ import logging
 import os
 import signal
 import sys
+import time
+import tools.cella
 import tools.config
 import tools.helpers.ipc
 from tools import services
@@ -13,16 +15,124 @@ import dbus.exceptions
 from gi.repository import GLib
 import copy
 
+# Set when launch runs before the session object is on the bus.
+foreground_request = None
+# This process's session object, and whether this process owns the session's bus name. A process
+# must not call its own bus name synchronously: the call can't be answered while it blocks, and
+# it failed after D-Bus's 25 s timeout ("Introspect error ... NoReply") at every launch that
+# started the session.
+_manager = None
+_owns_session = False
+# Android's user is unlocked in this process's session (IsReady).
+_ready = False
+
+def request_foreground(package):
+    global foreground_request
+    foreground_request = package
+    if _manager is not None:
+        _manager._arm(package)
+        return
+    if _owns_session:
+        # The session object is not on the bus yet. Its __init__ picks up foreground_request.
+        return
+    try:
+        tools.helpers.ipc.DBusSessionService().SetForeground(package)
+    except dbus.DBusException:
+        pass
+
 class DbusSessionManager(dbus.service.Object):
     def __init__(self, looper, bus, object_path, args):
         self.args = args
         self.looper = looper
+        self.package = None
+        self.seen = False
+        self.misses = 0
+        self.armed_at = 0
+        self.watch_id = None
+        self.idle_id = None
+        self.idle_seconds = 0
         dbus.service.Object.__init__(self, bus, object_path)
+        global _manager
+        _manager = self
+        if foreground_request:
+            self._arm(foreground_request)
 
     @dbus.service.method("id.waydro.SessionManager", in_signature='', out_signature='')
     def Stop(self):
         do_stop(self.args, self.looper)
         stop_container(quit_session=False)
+
+    @dbus.service.method("id.waydro.SessionManager", in_signature='s', out_signature='')
+    def SetForeground(self, package):
+        self._arm(package)
+
+    @dbus.service.method("id.waydro.SessionManager", in_signature='', out_signature='b')
+    def IsReady(self):
+        return _ready
+
+    def _arm(self, package):
+        global foreground_request
+        if not tools.cella.valid_package(package):
+            logging.error("Not a package name: {}".format(package))
+            return
+        previous = self.package
+        if previous and previous != package:
+            try:
+                tools.helpers.ipc.DBusContainerService().ForceStop(previous)
+            except dbus.DBusException as err:
+                logging.info("Could not stop %s: %s", previous, err)
+        foreground_request = package
+        if self.idle_id is not None:
+            GLib.source_remove(self.idle_id)
+            self.idle_id = None
+            logging.info("Opening {} in the idle session".format(package))
+        self.package = package
+        self.seen = False
+        self.misses = 0
+        self.armed_at = time.monotonic()
+        if self.watch_id is None:
+            self.watch_id = GLib.timeout_add_seconds(tools.cella.WATCH_SECONDS, self._watch)
+
+    def _watch(self):
+        package = self.package
+        if not package:
+            self.watch_id = None
+            return False
+        alive = False
+        try:
+            alive = bool(tools.helpers.ipc.DBusContainerService().AppAlive(package))
+        except dbus.DBusException:
+            alive = False
+        seen, misses, action = tools.cella.watch_tick(
+            self.seen, self.misses, time.monotonic() - self.armed_at, alive)
+        self.seen = seen
+        self.misses = misses
+        if action == "stop":
+            self.package = None
+            self.watch_id = None
+            # Read now: a change in Settings applies to the next app that closes.
+            idle = tools.cella.idle_seconds(tools.cella.read_setting("keep_running"),
+                                            tools.cella.read_setting("start_at_boot"))
+            if idle is None:
+                logging.info("{} is closed: keeping Android until it is stopped".format(package))
+                return False
+            if idle > 0:
+                logging.info("{} is closed: keeping Android for {} s".format(package, idle))
+                self.idle_seconds = idle
+                self.idle_id = GLib.timeout_add_seconds(idle, self._idle_stop)
+                return False
+            logging.info("Stopping session for {}".format(package))
+            do_stop(self.args, self.looper)
+            stop_container(quit_session=False)
+            return False
+        return True
+
+    def _idle_stop(self):
+        self.idle_id = None
+        logging.info("No app opened for {} s: stopping the session".format(self.idle_seconds))
+        do_stop(self.args, self.looper)
+        stop_container(quit_session=False)
+        return False
 
 def handle_disconnect(args, looper):
     do_stop(args, looper)
@@ -45,6 +155,8 @@ def start(args, unlocked_cb=None, background=True):
         if unlocked_cb:
             unlocked_cb()
         return
+    global _owns_session
+    _owns_session = True
 
     session = copy.copy(tools.config.session_defaults)
 
@@ -80,6 +192,8 @@ def start(args, unlocked_cb=None, background=True):
     session["lcd_density"] = dpi
 
     session["background_start"] = "true" if background else "false"
+    # Android's WayDroidService forwards notifications only when this is set at its boot.
+    session["forward_notifications"] = tools.cella.forward_notifications_prop()
 
     mainloop = GLib.MainLoop()
 
@@ -104,10 +218,43 @@ def start(args, unlocked_cb=None, background=True):
             logging.error("WayDroid container is not listening")
         sys.exit(0)
 
-    services.user_manager.start(args, session, unlocked_cb)
+    def on_unlocked():
+        global _ready
+        _ready = True
+        if unlocked_cb:
+            unlocked_cb()
+
+    services.user_manager.start(args, session, on_unlocked)
     services.clipboard_manager.start(args)
     services.notification_manager.start(args, session)
     service(args, mainloop)
+
+def wait_ready(timeout=90):
+    """Wait until the running session (another process's) has Android's user unlocked."""
+    if _owns_session:
+        return _ready
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if bool(tools.helpers.ipc.DBusSessionService().IsReady()):
+                return True
+        except dbus.DBusException as err:
+            # The session owns its bus name while Android boots, but exports /SessionManager only
+            # once it runs: until then IsReady is an UnknownMethod too.
+            if (err.get_dbus_name() == "org.freedesktop.DBus.Error.UnknownMethod"
+                    and _session_lacks_is_ready()):
+                return True  # a session from an older cella: launch right away, as it did
+        time.sleep(0.5)
+    return False
+
+def _session_lacks_is_ready():
+    """True when the session's object is there but has no IsReady (cella before 1.6.3-5)."""
+    try:
+        xml = str(tools.helpers.ipc.DBusSessionService(
+            intf="org.freedesktop.DBus.Introspectable").Introspect())
+    except dbus.DBusException:
+        return False
+    return 'interface name="id.waydro.SessionManager"' in xml and 'name="IsReady"' not in xml
 
 def do_stop(args, looper):
     services.user_manager.stop(args)
@@ -116,10 +263,22 @@ def do_stop(args, looper):
     looper.quit()
 
 def stop(args):
+    if _owns_session:
+        # Called in the session's own process (an install or a launch that started the session).
+        # Calling our own bus name would wait 25 s for NoReply (see _manager), and it blocked the
+        # binder callbacks meanwhile. Stop from the main loop once the current callback returns.
+        GLib.idle_add(_stop_own_session)
+        return
     try:
         tools.helpers.ipc.DBusSessionService().Stop()
     except dbus.DBusException:
         stop_container(quit_session=True)
+
+def _stop_own_session():
+    if _manager is not None:
+        do_stop(_manager.args, _manager.looper)
+    stop_container(quit_session=False)
+    return False
 
 def stop_container(quit_session):
     try:

@@ -31,6 +31,22 @@ def migration(args):
     except Exception as e:
         logging.debug("Error during migration: %s", e)
 
+def refresh_config(args):
+    """upgrade -o without the container stop/start: rewrite the LXC config and base props for
+    these tools. Called by the container manager before it starts the container."""
+    cfg = tools.config.load(args)
+    args.arch = cfg["waydroid"]["arch"]
+    args.images_path = cfg["waydroid"]["images_path"]
+    args.vendor_type = cfg["waydroid"]["vendor_type"]
+    args.system_ota = cfg["waydroid"]["system_ota"]
+    args.vendor_ota = cfg["waydroid"]["vendor_ota"]
+    migration(args)
+    helpers.drivers.loadBinderNodes(args)
+    helpers.drivers.probeAshmemDriver(args)
+    helpers.lxc.setup_host_perms(args)
+    helpers.lxc.set_lxc_config(args)
+    helpers.lxc.make_base_props(args)
+
 def upgrade(args):
     get_config(args)
     status = "STOPPED"

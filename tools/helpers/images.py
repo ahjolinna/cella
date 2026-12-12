@@ -6,6 +6,7 @@ import json
 import hashlib
 import shutil
 import os
+import tools.cella
 import tools.config
 from contextlib import suppress
 from tools import helpers
@@ -154,6 +155,13 @@ def make_prop(args, cfg, full_props_path):
     if dpi != "0":
         props.append("ro.sf.lcd_density=" + dpi)
 
+    # Later lines win. These stay in effect across boots of this container.
+    for prop in tools.cella.boot_props():
+        props.append(prop)
+    # Settings > cella > notifications (tools.cella.forward_notifications_prop).
+    if cfg.get("forward_notifications") in ("true", "false"):
+        props.append("persist.waydroid.forward_notifications=" + cfg["forward_notifications"])
+
     with open(full_props_path, "w") as f:
         for prop in props:
             f.write(prop + "\n")
@@ -184,17 +192,21 @@ def mount_rootfs(args, images_dir, session):
                                     upper_dir=tools.config.defaults["overlay_rw"] + "/vendor",
                                     work_dir=tools.config.defaults["overlay_work"] + "/vendor")
 
-    for egl_path in ["/vendor/lib/egl", "/vendor/lib64/egl"]:
-        if os.path.isdir(egl_path):
+    # The host's EGL and odm belong with a Halium vendor image. A MAINLINE image brings its
+    # own EGL (Mesa or SwiftShader) in vendor/lib*/egl, which the host's would hide. A
+    # hybris host running a MAINLINE image (Sailfish OS with an Android 14+ vendor) has both.
+    if cfg["waydroid"]["vendor_type"] != "MAINLINE":
+        for egl_path in ["/vendor/lib/egl", "/vendor/lib64/egl"]:
+            if os.path.isdir(egl_path):
+                helpers.mount.bind(
+                    args, egl_path, tools.config.defaults["rootfs"] + egl_path)
+        if helpers.mount.ismount("/odm"):
             helpers.mount.bind(
-                args, egl_path, tools.config.defaults["rootfs"] + egl_path)
-    if helpers.mount.ismount("/odm"):
-        helpers.mount.bind(
-            args, "/odm", tools.config.defaults["rootfs"] + "/odm_extra")
-    else:
-        if os.path.isdir("/vendor/odm"):
-            helpers.mount.bind(
-                args, "/vendor/odm", tools.config.defaults["rootfs"] + "/odm_extra")
+                args, "/odm", tools.config.defaults["rootfs"] + "/odm_extra")
+        else:
+            if os.path.isdir("/vendor/odm"):
+                helpers.mount.bind(
+                    args, "/vendor/odm", tools.config.defaults["rootfs"] + "/odm_extra")
 
     make_prop(args, session, args.work + "/waydroid.prop")
     helpers.mount.bind_file(args, args.work + "/waydroid.prop",

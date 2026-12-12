@@ -3,7 +3,9 @@ import os
 from contextlib import suppress
 import tools.helpers.props
 
-unsupported = ["nvidia"]
+# msm_drm is the downstream Qualcomm display driver (hybris kernels): it has no GPU, which
+# kgsl drives, so Mesa cannot render on its nodes.
+unsupported = ["nvidia", "msm_drm"]
 
 def getMinor(args, dev):
     return tools.helpers.props.file_get(args, "/sys/class/drm/{}/uevent".format(dev), "MINOR")

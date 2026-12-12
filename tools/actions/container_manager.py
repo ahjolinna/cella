@@ -1,11 +1,17 @@
 # Copyright 2021 Erfan Abdi
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import grp
+import json
 import logging
 import os
 import glob
+import shutil
 import signal
+import threading
+import tools.cella
 import tools.config
+import tools.actions.store_manager
 from contextlib import suppress
 from shutil import which
 from tools import helpers
@@ -15,6 +21,59 @@ import dbus
 import dbus.service
 import dbus.exceptions
 from gi.repository import GLib
+
+# Settings > cella shows the image's Android version from here: read at each container start, so it
+# is there while Android is stopped too.
+ANDROID_INFO_FILE = tools.config.defaults["work"] + "/cella-android-info.json"
+# Group of Sailfish OS's device owner (Settings runs with it; other users and sandboxed apps don't).
+OWNER_GROUP = "sailfish-system"
+
+
+def _caller_is_owner(conn, sender):
+    dbus_info = dbus.Interface(conn.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus/Bus", False),
+                               "org.freedesktop.DBus")
+    if int(dbus_info.GetConnectionUnixUser(sender)) == 0:
+        return True
+    try:
+        gid = str(grp.getgrnam(OWNER_GROUP).gr_gid)
+    except KeyError:
+        return False
+    pid = int(dbus_info.GetConnectionUnixProcessID(sender))
+    try:
+        with open("/proc/{}/status".format(pid)) as f:
+            for line in f:
+                if line.startswith("Groups:"):
+                    return gid in line.split()[1:]
+    except OSError:
+        pass
+    return False
+
+
+def save_android_info(rootfs):
+    try:
+        with open(os.path.join(rootfs, "system", "build.prop"), errors="replace") as f:
+            info = tools.cella.android_info(f.read())
+        temp = ANDROID_INFO_FILE + ".new"
+        with open(temp, "w") as f:
+            json.dump(info, f)
+        os.chmod(temp, 0o644)
+        os.replace(temp, ANDROID_INFO_FILE)
+    except OSError as err:
+        logging.debug("Android version info: %s", err)
+
+
+def android_info():
+    info = {"release": "", "sdk": "", "security_patch": ""}
+    try:
+        with open(ANDROID_INFO_FILE) as f:
+            saved = json.load(f)
+        info.update({k: str(v) for k, v in saved.items() if k in info})
+    except (OSError, ValueError, AttributeError):
+        pass
+    bundled = os.path.join(tools.cella.BUNDLED_APPS_DIR, tools.cella.BUNDLED_APPS["dev.local.oneback"])
+    info["oneback"] = "true" if os.path.isfile(bundled) else "false"
+    return info
+
 
 class DbusContainerManager(dbus.service.Object):
     def __init__(self, looper, bus, object_path, args):
@@ -64,6 +123,130 @@ class DbusContainerManager(dbus.service.Object):
             return session
         except AttributeError:
             return {}
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='a{ss}')
+    def GetAndroidInfo(self):
+        """Android version, API level and security patch of the image (Settings)."""
+        return android_info()
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='a{ss}')
+    def GetPrivilegedStore(self):
+        return tools.actions.store_manager.state(self.args)
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='b', out_signature='',
+                         sender_keyword="sender", connection_keyword="conn")
+    def SetPrivilegedStore(self, enabled, sender, conn):
+        """Settings' Aurora Store switch. Only root and the device owner may change it."""
+        if not _caller_is_owner(conn, sender):
+            raise RuntimeError("Only the device owner can change this")
+        tools.actions.store_manager.set_enabled(self.args, bool(enabled))
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='')
+    def HideLineageShell(self):
+        """Disable the launcher, setup wizard, and browser. Missing packages are ignored."""
+        for package in tools.cella.SHELL_PACKAGES:
+            result = helpers.lxc.attach_exec(
+                self.args,
+                ["/system/bin/pm", "disable-user", "--user", "0", package],
+                unfreeze_if_frozen=True)
+            if result is None:
+                logging.info("Container is not running, shell packages stay as they are")
+                return
+            if result.returncode != 0:
+                err = result.stderr.decode(errors="replace").strip()
+                logging.debug("pm disable-user %s: %s", package, err)
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='')
+    def InstallBundledApps(self):
+        """Install the bundled APKs whose package is missing, in the background.
+
+        The caller is the session's userUnlocked, which Android waits on.
+        pm install needs Android to deliver PACKAGE_ADDED to that same session,
+        so waiting for it here would deadlock until Android's watchdog restarts
+        system_server. This method returns at once."""
+        if self._bundled_thread and self._bundled_thread.is_alive():
+            return
+        self._bundled_thread = threading.Thread(target=self._install_bundled_apps, daemon=True)
+        self._bundled_thread.start()
+
+    _bundled_thread = None
+
+    @helpers.logging.log_exceptions
+    def _install_bundled_apps(self):
+        """pm install returns when the install is done; then the services go on."""
+        def run(argv, capture=False):
+            result = helpers.lxc.attach_exec(self.args, argv, unfreeze_if_frozen=True,
+                                             capture=capture)
+            if result is not None and result.returncode != 0:
+                err = result.stderr.decode(errors="replace").strip()
+                logging.info("%s: %s", " ".join(argv[:3]), err)
+            return result
+
+        tmp_dir = os.path.join(self.args.session["waydroid_data"], "waydroid_tmp")
+        for package, apk in tools.cella.BUNDLED_APPS.items():
+            source = os.path.join(tools.cella.BUNDLED_APPS_DIR, apk)
+            if not os.path.isfile(source):
+                continue
+            listed = run(["/system/bin/pm", "list", "packages", package], capture=True)
+            if listed is None:
+                logging.info("Container is not running, bundled apps stay as they are")
+                return
+            if ("package:" + package) in listed.stdout.decode(errors="replace").split():
+                continue
+            logging.info("Installing bundled app {}".format(package))
+            os.makedirs(tmp_dir, exist_ok=True)
+            copy = os.path.join(tmp_dir, apk)
+            shutil.copyfile(source, copy)
+            os.chmod(copy, 0o644)
+            try:
+                installed = run(["/system/bin/pm", "install", "-r", "/data/waydroid_tmp/" + apk])
+            finally:
+                os.remove(copy)
+            if installed is None or installed.returncode != 0:
+                continue
+            service = tools.cella.BUNDLED_SERVICES.get(package)
+            if service:
+                current = run(["/system/bin/settings", "get", "secure",
+                               "enabled_accessibility_services"], capture=True)
+                enabled = current.stdout.decode(errors="replace").strip() if current else ""
+                run(["/system/bin/settings", "put", "secure", "enabled_accessibility_services",
+                     tools.cella.with_service(enabled, service)])
+                run(["/system/bin/settings", "put", "secure", "accessibility_enabled", "1"])
+        tools.actions.store_manager.after_unlock(self.args, run)
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='s', out_signature='b')
+    def AppAlive(self, package):
+        if not tools.cella.valid_package(package):
+            return False
+        # Alive means the process runs and Android's home screen isn't in front: Back on the
+        # app's first screen leaves the process cached behind the home screen.
+        # A frozen container can't be asked, and nothing in it changes until it thaws: Android
+        # suspends (and cella freezes it) when it has no open window, so count the app as alive
+        # rather than end the session under it.
+        if helpers.lxc.status(self.args) == "FROZEN":
+            return True
+        result = helpers.lxc.attach_exec(
+            self.args, ["/system/bin/sh", "-c", tools.cella.APP_FRONT_SCRIPT, "sh", package],
+            capture=True)
+        if result is None or result.returncode != 0:
+            return False
+        return not tools.cella.home_in_front(result.stdout.decode(errors="replace"))
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='s', out_signature='')
+    def ForceStop(self, package):
+        if not tools.cella.valid_package(package):
+            return
+        helpers.lxc.attach_exec(
+            self.args,
+            ["/system/bin/am", "force-stop", package],
+            unfreeze_if_frozen=True)
 
 def set_permissions(args, perm_list=None, mode="777"):
     def chmod(path, mode):
@@ -159,6 +342,13 @@ def do_start(args, session):
 
     prepare_drivers_once(args)
 
+    if tools.cella.tools_config_stale(
+            tools.config.defaults["lxc"] + "/waydroid/config",
+            tools.config.tools_src + "/data/scripts/waydroid-post-stop.sh",
+            args.work + "/waydroid_base.prop", tools.config.version):
+        logging.info("The container config is from other tools: rewriting it")
+        actions.upgrader.refresh_config(args)
+
     logging.info("Starting up container for a new session")
 
     # Networking
@@ -212,6 +402,8 @@ def do_start(args, session):
     # Mount rootfs
     cfg = tools.config.load(args)
     helpers.images.mount_rootfs(args, cfg["waydroid"]["images_path"], session)
+    save_android_info(tools.config.defaults["rootfs"])
+    tools.actions.store_manager.container_started()
 
     helpers.protocol.set_aidl_version(args)
 

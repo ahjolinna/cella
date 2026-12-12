@@ -1,0 +1,12 @@
+# cella's Android session for the logged-in user. `cella launch` starts it when no session runs,
+# and so do Settings > cella > Start and cella-boot.service. It stops by itself after the last app
+# has been closed for the time chosen in Settings, or with Settings > cella > Stop.
+[Unit]
+Description=cella Android session
+# Android draws its windows on lipstick's Wayland display.
+After=lipstick.service
+
+[Service]
+ExecStart=/usr/bin/cella session
+# On SIGTERM the session stops Android's container, which takes a few seconds.
+TimeoutStopSec=60

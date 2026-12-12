@@ -3,6 +3,7 @@
 import logging
 import os
 from tools import helpers
+import tools.cella
 import tools.config
 import stat
 import sys
@@ -45,7 +46,8 @@ def setup_config(args):
     args.arch = helpers.arch.host()
     cfg["waydroid"]["arch"] = args.arch
 
-    args.vendor_type = get_vendor_type(args)
+    # --vendor-type also applies to preinstalled images, which skip the OTA lookup below.
+    args.vendor_type = getattr(args, "vendor_type_override", None) or get_vendor_type(args)
     cfg["waydroid"]["vendor_type"] = args.vendor_type
 
     helpers.drivers.setupBinderNodes(args)
@@ -92,8 +94,11 @@ def setup_config(args):
         args.vendor_channel = channels_cfg["channels"]["vendor_channel"]
     if not args.rom_type:
         args.rom_type = channels_cfg["channels"]["rom_type"]
-    if not args.system_type:
-        args.system_type = channels_cfg["channels"]["system_type"]
+    # Play Services are a later image choice. This phase stays on VANILLA.
+    if getattr(args, "system_type", None) not in (None, "", "VANILLA"):
+        logging.error("cella installs VANILLA images only")
+        return False
+    args.system_type = "VANILLA"
 
     if not args.system_channel or not args.vendor_channel:
         logging.error("ERROR: You must provide 'System OTA' and 'Vendor OTA' URLs.")
@@ -106,20 +111,16 @@ def setup_config(args):
         raise ValueError(
             "Failed to get system OTA channel: {}, error: {}".format(args.system_ota, system_request[0]))
 
-    device_codename = helpers.props.host_get(args, "ro.product.device")
-    args.vendor_type = None
-    for vendor in [device_codename, get_vendor_type(args)]:
-        vendor_ota = args.vendor_channel + "/waydroid_" + \
-            args.arch + "/" + vendor.replace(" ", "_") + ".json"
-        vendor_request = helpers.http.retrieve(vendor_ota)
-        if vendor_request[0] == 200:
-            args.vendor_type = vendor
-            args.vendor_ota = vendor_ota
-            break
-
-    if not args.vendor_type:
+    chosen = tools.cella.vendor_for_arch(
+        args.arch, getattr(args, "vendor_type_override", None))
+    vendor_ota = args.vendor_channel + "/waydroid_" + \
+        args.arch + "/" + chosen.replace(" ", "_") + ".json"
+    vendor_request = helpers.http.retrieve(vendor_ota)
+    if vendor_request[0] != 200:
         raise ValueError(
             "Failed to get vendor OTA channel: {}".format(vendor_ota))
+    args.vendor_type = chosen
+    args.vendor_ota = vendor_ota
 
     if args.system_ota != cfg["waydroid"].get("system_ota"):
         cfg["waydroid"]["system_datetime"] = tools.config.defaults["system_datetime"]
@@ -345,7 +346,6 @@ def remote_init_client(args):
             sysTypeLabel = Gtk.Label("Android Type")
             sysTypesStore = Gtk.ListStore(str, str)
             sysTypesStore.append(["VANILLA", "Minimal Android"])
-            sysTypesStore.append(["GAPPS", "Android with Google Apps"])
 
             sysTypeCombo = Gtk.ComboBox.new_with_model(sysTypesStore)
             renderer_text = Gtk.CellRendererText()

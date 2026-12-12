@@ -3,16 +3,16 @@ import logging
 from tools import helpers
 from gi.repository import GLib
 
-INTERFACE = "lineageos.waydroid.INotifications.INotificationCallback"
+# Descriptor: tools.cella.aidl_interface(args, "INotifications.INotificationCallback")
 
 TRANSACTION_onActionInvoked = 1
 
 GBINDER_TX_FLAG_ONEWAY = 1
 
 class INotificationCallback:
-    def __init__(self, remote):
+    def __init__(self, remote, interface):
         self.remote = remote
-        self.client = gbinder.Client(remote, INTERFACE)
+        self.client = gbinder.Client(remote, interface)
 
     def addDeathHandler(self, handler):
         def local_handler(*args):

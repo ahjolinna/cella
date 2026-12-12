@@ -130,3 +130,7 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+/sfos/oneback/build/
+/sfos/oneback/oneback.keystore
+/rpm/out/
+!/rpm/cella.spec

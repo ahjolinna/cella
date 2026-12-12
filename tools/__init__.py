@@ -9,6 +9,16 @@ import dbus.mainloop.glib
 import dbus
 import dbus.exceptions
 
+# GLib 2.80 moved the Unix signal API to GLibUnix. PyGObject builds without the
+# compatibility override (Sailfish OS 5.3: GLib 2.88, PyGObject 3.50) then have no
+# GLib.unix_signal_add. GLibUnix.signal_add takes the same arguments.
+from gi.repository import GLib
+if not hasattr(GLib, "unix_signal_add"):
+    import gi
+    gi.require_version("GLibUnix", "2.0")
+    from gi.repository import GLibUnix
+    GLib.unix_signal_add = GLibUnix.signal_add
+
 from . import actions
 from . import config
 from . import helpers
@@ -46,12 +56,9 @@ def main():
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         dbus.mainloop.glib.threads_init()
 
-        if args.action is None:
-            args.action = "first-launch"
-
         if not actions.initializer.is_initialized(args) and \
-                args.action not in ("init", "container", "first-launch", "log", "bugreport"):
-            print('Waydroid is not initialized, run "waydroid init"')
+                args.action not in ("init", "container", "log"):
+            print('cella is not initialized, run "cella init" as root')
             return 0
 
         if args.action == "init":
@@ -60,17 +67,14 @@ def main():
             else:
                 actionNeedRoot(args.action)
                 actions.init(args)
-        elif args.action == "upgrade":
-            actionNeedRoot(args.action)
-            actions.upgrade(args)
+        elif args.action == "install":
+            actions.app_manager.install(args)
+        elif args.action == "launch":
+            actions.app_manager.launch(args)
         elif args.action == "session":
-            if args.subaction == "start":
-                actions.session_manager.start(args)
-            elif args.subaction == "stop":
-                actions.session_manager.stop(args)
-            else:
-                logging.info(
-                    "Run waydroid {} -h for usage information.".format(args.action))
+            actions.app_manager.host_session(args)
+        elif args.action == "stop":
+            actions.session_manager.stop(args)
         elif args.action == "container":
             actionNeedRoot(args.action)
             if args.subaction == "start":
@@ -84,52 +88,9 @@ def main():
             elif args.subaction == "unfreeze":
                 actions.container_manager.unfreeze(args)
             else:
-                logging.info(
-                    "Run waydroid {} -h for usage information.".format(args.action))
-        elif args.action == "app":
-            if args.subaction == "install":
-                actions.app_manager.install(args)
-            elif args.subaction == "remove":
-                actions.app_manager.remove(args)
-            elif args.subaction == "launch":
-                actions.app_manager.launch(args)
-            elif args.subaction == "intent":
-                actions.app_manager.intent(args)
-            elif args.subaction == "list":
-                actions.app_manager.list(args)
-            else:
-                logging.info(
-                    "Run waydroid {} -h for usage information.".format(args.action))
-        elif args.action == "prop":
-            if args.subaction == "get":
-                actions.prop.get(args)
-            elif args.subaction == "set":
-                actions.prop.set(args)
-            else:
-                logging.info(
-                    "Run waydroid {} -h for usage information.".format(args.action))
-        elif args.action == "shell":
-            actionNeedRoot(args.action)
-            helpers.lxc.shell(args)
-        elif args.action == "logcat":
-            actionNeedRoot(args.action)
-            helpers.lxc.logcat(args)
-        elif args.action == "show-full-ui":
-            actions.app_manager.showFullUI(args)
-        elif args.action == "first-launch":
-            if not actions.initializer.is_initialized(args):
-                actions.remote_init_client(args)
-            if actions.initializer.is_initialized(args):
-                actions.app_manager.showFullUI(args)
+                logging.info("Run cella container -h for usage information.")
         elif args.action == "status":
             actions.status.print_status(args)
-        elif args.action == "adb":
-            if args.subaction == "connect":
-                helpers.net.adb_connect(args)
-            elif args.subaction == "disconnect":
-                helpers.net.adb_disconnect(args)
-            else:
-                logging.info("Run waydroid {} -h for usage information.".format(args.action))
         elif args.action == "log":
             if args.clear_log:
                 helpers.run.user(args, ["truncate", "-s", "0", args.log])
@@ -138,10 +99,8 @@ def main():
                     args, ["tail", "-n", args.lines, "-F", args.log], output="tui")
             except KeyboardInterrupt:
                 pass
-        elif args.action == "bugreport":
-            actions.bugreport(args)
         else:
-            logging.info("Run waydroid -h for usage information.")
+            logging.info("Run cella -h for usage information.")
 
         #logging.info("Done")
 
@@ -161,7 +120,7 @@ def main():
             return 1
 
         # Hints about the log file (print to stdout only)
-        log_hint = "Run 'waydroid log' for details."
+        log_hint = "Run 'cella log' for details."
         if not args or not os.path.exists(args.log) or not args.action == "container":
             log_hint = ("Use '--details-to-stdout' to get more details:\n"
                          f"  {sys.argv[0]} --details-to-stdout {' '.join(sys.argv[1:])}")

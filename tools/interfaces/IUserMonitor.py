@@ -1,10 +1,11 @@
 import gbinder
 import logging
 from tools import helpers
+import tools.cella
 from gi.repository import GLib
 
 
-INTERFACE = "lineageos.waydroid.IUserMonitor"
+# Descriptor: tools.cella.aidl_interface(args, "IUserMonitor")
 SERVICE_NAME = "waydroidusermonitor"
 
 TRANSACTION_userUnlocked = 1
@@ -50,7 +51,8 @@ def add_service(args, userUnlocked, packageStateChanged):
                     SERVICE_NAME, status))
                 args.userMonitorLoop.quit()
 
-    response = serviceManager.new_local_object(INTERFACE, response_handler)
+    response = serviceManager.new_local_object(
+        tools.cella.aidl_interface(args, "IUserMonitor"), response_handler)
     args.userMonitorLoop = GLib.MainLoop()
     binder_presence()
     status = serviceManager.add_presence_handler(binder_presence)

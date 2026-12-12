@@ -1,6 +1,7 @@
 # Copyright 2021 Oliver Smith
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
+import sys
 
 try:
     import argcomplete
@@ -31,10 +32,23 @@ def arguments_init(subparser):
                      help="custom vendor channel (options: OTA channel URL; default is Official OTA server)")
     ret.add_argument("-r", "--rom_type",
                      help="rom type (options: \"lineage\", \"bliss\" or OTA channel URL; default is LineageOS)")
-    ret.add_argument("-s", "--system_type",
-                     help="system type (options: VANILLA, FOSS or GAPPS; default is VANILLA)")
+    ret.add_argument("--vendor-type", dest="vendor_type_override",
+                     help="vendor image (default: MAINLINE on x86, HALIUM_13 on arm)")
     ret.add_argument("--client", help="run as user mode, connecting to the remote initializer service", action="store_true")
     return ret
+
+def arguments_install(subparser):
+    ret = subparser.add_parser("install", help="install one apk")
+    ret.add_argument("PACKAGE", help="path to the apk")
+    return ret
+
+def arguments_launch(subparser):
+    ret = subparser.add_parser("launch", help="launch one app")
+    ret.add_argument("PACKAGE", help="Android package name")
+    return ret
+
+def arguments_stop(subparser):
+    return subparser.add_parser("stop", help="stop the app and the session")
 
 def arguments_status(subparser):
     ret = subparser.add_parser("status",
@@ -56,10 +70,9 @@ def arguments_log(subparser):
     return ret
 
 def arguments_session(subparser):
-    ret = subparser.add_parser("session", help="session controller")
-    sub = ret.add_subparsers(title="subaction", dest="subaction")
-    sub.add_parser("start", help="start session")
-    sub.add_parser("stop", help="stop session")
+    ret = subparser.add_parser("session", help="run the session (cella launch starts it)")
+    ret.add_argument("--launch", dest="PACKAGE", default=None,
+                     help="Android package to open once Android is up")
     return ret
 
 def arguments_container(subparser):
@@ -137,7 +150,9 @@ def arguments_bugreport(subparser):
     return ret
 
 def arguments():
-    parser = argparse.ArgumentParser(prog="waydroid")
+    parser = argparse.ArgumentParser(
+        prog="cella",
+        description="Run one Android app. cella does not open the Lineage shell.")
 
     # Other
     parser.add_argument("-V", "--version", action="version",
@@ -159,24 +174,22 @@ def arguments():
     # Actions
     sub = parser.add_subparsers(title="action", dest="action")
 
+    arguments_init(sub)
+    arguments_install(sub)
+    arguments_launch(sub)
+    arguments_stop(sub)
     arguments_status(sub)
     arguments_log(sub)
-    arguments_init(sub)
-    arguments_upgrade(sub)
-    arguments_session(sub)
+    # The container service calls this. It is not a user verb.
     arguments_container(sub)
-    arguments_app(sub)
-    arguments_prop(sub)
-    arguments_fullUI(sub)
-    arguments_firstLaunch(sub)
-    arguments_shell(sub)
-    arguments_logcat(sub)
-    arguments_adb(sub)
-    arguments_bugreport(sub)
+    # cella launch starts this in its own user unit. It is not a user verb either.
+    arguments_session(sub)
 
     if argcomplete:
         argcomplete.autocomplete(parser, always_complete_options="long")
 
-    # Parse and extend arguments (also backup unmodified result from argparse)
     args = parser.parse_args()
+    if args.action is None:
+        parser.print_help()
+        sys.exit(0)
     return args

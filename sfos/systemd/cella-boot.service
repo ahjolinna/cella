@@ -1,0 +1,12 @@
+# Starts cella's Android session at login when Settings > cella > "Start Android at login" is on.
+# Always enabled: the switch is the user's dconf key, so no unit has to be enabled per user.
+[Unit]
+Description=Start cella's Android session at login if the user chose so
+After=lipstick.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '[ "$$(dconf read /apps/cella/start_at_boot)" = true ] || exit 0; exec systemctl --user start --no-block cella-session.service'
+
+[Install]
+WantedBy=post-user-session.target

@@ -3,6 +3,7 @@
 import logging
 import os
 import threading
+import tools.cella
 import tools.config
 from tools.interfaces import INotifications
 from gi.repository import GLib
@@ -21,6 +22,9 @@ def start(args, session):
         listeners.append(listener)
 
     def notify(replaces_id, app_name, package_name, summary, body, actions, image_data, category, suppress_sound, expire_timeout, resident, transient, urgency):
+        # Settings > cella > notifications; read per notification, so the switch applies at once.
+        if not tools.cella.read_setting("notifications"):
+            return INotifications.ID_NONE
         # By reading the spec, I believe app_icon should be pointing to the desktop entry Icon=
         # but when we set it plasmashell uses it in place of image-data.
         # Ignore app_icon and use desktop-entry to show the app icon.

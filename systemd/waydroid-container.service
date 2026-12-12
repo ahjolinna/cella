@@ -1,10 +1,10 @@
 [Unit]
-Description=Waydroid Container
+Description=Cella container
 
 [Service]
 UMask=0022
 BusName=id.waydro.Container
-ExecStart=/usr/bin/waydroid container start
+ExecStart=/usr/bin/cella container start
 
 [Install]
 WantedBy=multi-user.target

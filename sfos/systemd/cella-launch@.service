@@ -1,0 +1,9 @@
+# Opens the Android app %i, as its launcher entry does (Settings > cella starts this for OneBack and
+# Android's own settings, which have no entry in the app grid).
+[Unit]
+Description=Open the Android app %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cella launch %i
+TimeoutStartSec=150

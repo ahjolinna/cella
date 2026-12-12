@@ -1,6 +1,7 @@
 import gbinder
 import logging
 from tools import helpers
+import tools.cella
 from gi.repository import GLib
 
 from tools.interfaces.INotificationCallback import INotificationCallback
@@ -9,7 +10,7 @@ from tools.interfaces.INotificationCallback import INotificationCallback
 # This is preferred over org.freedesktop.portal.Notification,
 # because the latter does not allow us to match any desktop file
 
-INTERFACE = "lineageos.waydroid.INotifications"
+# Descriptor: tools.cella.aidl_interface(args, "INotifications")
 SERVICE_NAME = "waydroidnotifications"
 
 TRANSACTION_registerListener = 1
@@ -52,7 +53,8 @@ def add_service(args, registerListener, notify, closeNotification):
         local_response = response.new_reply()
         if code == TRANSACTION_registerListener:
             remote = reader.read_object()
-            registerListener(INotificationCallback(remote))
+            registerListener(INotificationCallback(
+                remote, tools.cella.aidl_interface(args, "INotifications.INotificationCallback")))
             local_response.append_int32(0)
         elif code == TRANSACTION_notify:
             _, replaces_id = reader.read_int32()
@@ -105,7 +107,8 @@ def add_service(args, registerListener, notify, closeNotification):
                     SERVICE_NAME, status))
                 args.notificationLoop.quit()
 
-    response = serviceManager.new_local_object(INTERFACE, response_handler)
+    response = serviceManager.new_local_object(
+        tools.cella.aidl_interface(args, "INotifications"), response_handler)
     args.notificationLoop = GLib.MainLoop()
     binder_presence()
     status = serviceManager.add_presence_handler(binder_presence)

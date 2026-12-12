@@ -39,8 +39,10 @@ install:
 	cp -a data tools waydroid.py $(INSTALL_WAYDROID_DIR)
 	ln -sf \
 		$$(realpath --relative-to=$(INSTALL_BIN_DIR) $(INSTALL_WAYDROID_DIR)/waydroid.py) \
-		$(INSTALL_BIN_DIR)/waydroid
+		$(INSTALL_BIN_DIR)/cella
+	ln -sfn cella $(INSTALL_BIN_DIR)/waydroid
 	mv $(INSTALL_WAYDROID_DIR)/data/AppIcon.png $(INSTALL_ICONS_DIR)/hicolor/512x512/apps/waydroid.png
+	rm -f $(INSTALL_WAYDROID_DIR)/data/waydroid.market.desktop
 	mv $(INSTALL_WAYDROID_DIR)/data/*.desktop $(INSTALL_APPS_DIR)
 	mv $(INSTALL_WAYDROID_DIR)/data/*.menu $(INSTALL_APPS_MENU_DIR)
 	mv $(INSTALL_WAYDROID_DIR)/data/*.directory $(INSTALL_APPS_DIRECTORY_DIR)

@@ -1,23 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Waydroid
-GenericName=Android Container
-GenericName[ru]=Контейнер с Android
-Exec=waydroid
-Comment=Run Android apps in a containerized environment.
-Comment[ru]=Запуск Android-приложений в изолированном контейнере.
+Name=cella
+GenericName=Android app
+NoDisplay=true
+Exec=cella
+Comment=cella has no full Android shell. Launch an app with cella launch.
 Icon=waydroid
 Categories=X-WayDroid-App;Utility;
-Actions=stop;initialize;
-X-Purism-FormFactor=Workstation;Mobile;
-
-[Desktop Action stop]
-Name=Stop Waydroid
-Name[ru]=Остановить Waydroid
-Exec=waydroid session stop
-Icon=waydroid
-
-[Desktop Action initialize]
-Name=Initialize Waydroid
-Name[ru]=Инициализировать Waydroid
-Exec=waydroid init --client

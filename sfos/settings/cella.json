@@ -1,0 +1,14 @@
+{
+    "entries": [
+        {
+            "path": "system_settings/info/cella",
+            "title": "cella",
+            "type": "page",
+            "icon": "image://theme/icon-m-android",
+            "order": 350,
+            "params": {
+                "source": "/usr/share/jolla-settings/pages/cella/cella.qml"
+            }
+        }
+    ]
+}

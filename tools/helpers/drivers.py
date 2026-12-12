@@ -124,10 +124,14 @@ def setupBinderNodes(args):
     has_hwbinder = False
     if args.vendor_type == "MAINLINE":
         probeBinderDriver(args)
+        # The first name that exists wins: the container's own nodes (anbox-*, *puddlejumper)
+        # come before the plain names. On a hybris host the plain binder, vndbinder and
+        # hwbinder belong to the host's Android, which a MAINLINE image may run beside.
         for node in BINDER_DRIVERS:
             if os.path.exists("/dev/" + node):
                 has_binder = True
                 args.BINDER_DRIVER = node
+                break
         if not has_binder:
             raise OSError('Binder node "binder" for waydroid not found')
 
@@ -135,6 +139,7 @@ def setupBinderNodes(args):
             if os.path.exists("/dev/" + node):
                 has_vndbinder = True
                 args.VNDBINDER_DRIVER = node
+                break
         if not has_vndbinder:
             raise OSError('Binder node "vndbinder" for waydroid not found')
 
@@ -142,6 +147,7 @@ def setupBinderNodes(args):
             if os.path.exists("/dev/" + node):
                 has_hwbinder = True
                 args.HWBINDER_DRIVER = node
+                break
         if not has_hwbinder:
             raise OSError('Binder node "hwbinder" for waydroid not found')
     else:
@@ -174,3 +180,4 @@ def loadBinderNodes(args):
     # These might not be in cfg on package upgrade
     args.BINDER_PROTOCOL = cfg["waydroid"].get("binder_protocol")
     args.SERVICE_MANAGER_PROTOCOL = cfg["waydroid"].get("service_manager_protocol")
+    args.AIDL_PREFIX = cfg["waydroid"].get("aidl_prefix")
