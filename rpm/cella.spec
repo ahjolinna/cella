@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    10
+Release:    12
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -144,6 +144,17 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-12
+- Android's low-memory killer works from memory pressure (PSI), with the thresholds Jolla's
+  Android support uses, instead of WayDroid's free-memory levels: with zram those let background
+  apps stay until a game had pushed everything into swap, and the game stuttered and stalled.
+
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-11
+- Android's audio targets 42 ms of latency instead of WayDroid-ATV's 21 ms
+  (ro.boot.audio.nominal_latency_ms): with a memory-hungry game, the bridge or PulseAudio waiting on
+  swap for a moment made the sound stutter. 42 ms keeps Android's writes at 2048 frames; the HAL
+  rounds anything above to 4096 (85 ms).
+
 * Sat Dec 12 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-10
 - Android's sound goes through a bridge in the session, which runs as the user, as Jolla's
   Android support does; it replaces 1.6.3-9's extra PulseAudio socket, which relied on the host

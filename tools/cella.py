@@ -24,6 +24,21 @@ SHELL_PACKAGES = (
 BOOT_PROPS = (
     "persist.waydroid.multi_windows=true",
     "debug.sf.nobootanimation=1",
+    # Target latency of WayDroid-ATV's audio HAL (default 21 ms). PulseAudio keeps about this much
+    # of Android's sound buffered: the slack when the session's bridge or PulseAudio waits on swap
+    # for a moment, as with a memory-hungry game (21 ms stuttered). Android's write period is it
+    # rounded up to a power of two frames: 42 ms is 2048 frames at 48 kHz, 43 would be 4096 (85 ms
+    # more delay for the same slack). Jolla's Android support buffers its default output 40 ms.
+    "ro.boot.audio.nominal_latency_ms=42",
+    # Android's low-memory killer as Jolla's Android support sets it (seen on a Jolla Phone):
+    # pressure stall information instead of WayDroid's minfree levels. Those judge the host's free
+    # memory, which zram keeps looking fine, so background apps stayed until a game had pushed
+    # everything into swap. waydroid.prop is read last, so these replace system.prop's.
+    "ro.lmk.use_minfree_levels=false",
+    "ro.lmk.critical_upgrade=true",
+    "ro.lmk.upgrade_pressure=40",
+    "ro.lmk.downgrade_pressure=60",
+    "ro.lmk.kill_heaviest_task=false",
 )
 
 SAILFISH_RELEASE = "/etc/sailfish-release"
