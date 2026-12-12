@@ -1,0 +1,25 @@
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Subject: [PATCH] SensorFW: no device orientation event when the device lies flat
+
+sensorfw reports FaceUp, FaceDown and Undefined besides the four edges. They were all
+reported to Android as 0 (portrait), so laying a device down in landscape turned Android
+back to portrait while the host shell stayed in landscape. Send no event for them: Android
+keeps its rotation, like Sailfish OS does.
+---
+--- a/SensorFW.cpp
++++ b/SensorFW.cpp
+@@ -421,9 +421,13 @@
+     case PoseData::Orientation::LeftUp:
+         *degree = 3;
+         break;
+-    default:
++    case PoseData::Orientation::BottomDown:
+         *degree = 0;
+         break;
++    default:
++        // Face up, face down or unknown: the screen has no up. No event, so Android keeps its
++        // rotation, as Sailfish does; reporting 0 turned a tablet laid flat back to portrait.
++        return -EAGAIN;
+     }
+ 
+     return 0;
