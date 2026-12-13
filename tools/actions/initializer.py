@@ -15,10 +15,49 @@ import time
 import dbus
 import dbus.service
 import argparse
+import subprocess
 from gi.repository import GLib
 
 def is_initialized(args):
     return os.path.isfile(args.config) and os.path.isdir(tools.config.defaults["rootfs"])
+
+def preinstalled_images_path():
+    return tools.cella.preinstalled_images(tools.config.defaults["preinstalled_images_paths"])
+
+# `cella init` with preinstalled images only writes configuration: a few seconds.
+AUTO_INIT_TIMEOUT = 120
+
+def auto_init(args):
+    """Set Android up from the preinstalled images when nothing is set up yet (as root).
+
+    A fresh install has the images (the cella-images package) but no configuration, and nothing
+    ran `cella init`: every start failed with "not initialized". The container service does it
+    at its start and when Settings asks for Android's version; it is offline and changes nothing
+    once cella is set up. A separate process, as `cella init` run by hand: its arguments and
+    logging stay out of the service's.
+    """
+    if is_initialized(args) or os.geteuid() != 0 or preinstalled_images_path() is None:
+        return is_initialized(args)
+    logging.info("Not set up yet: setting Android up from %s", preinstalled_images_path())
+    try:
+        subprocess.run([sys.executable, os.path.realpath(sys.argv[0]), "init"], check=True,
+                       timeout=AUTO_INIT_TIMEOUT, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as err:
+        logging.error("Setting Android up failed: %s", err)
+    return is_initialized(args)
+
+def ensure_initialized(args):
+    """For commands run as the user: have the container service set Android up (auto_init)."""
+    if is_initialized(args) or preinstalled_images_path() is None:
+        return is_initialized(args)
+    if os.geteuid() == 0:
+        return auto_init(args)
+    try:
+        # Starts the service if it isn't running; it sets Android up before it answers.
+        tools.helpers.ipc.DBusContainerService().GetAndroidInfo(timeout=AUTO_INIT_TIMEOUT)
+    except dbus.DBusException as err:
+        logging.debug("Container service: %s", err)
+    return is_initialized(args)
 
 def get_vendor_type(args):
     vndk_str = helpers.props.host_get(args, "ro.vndk.version")

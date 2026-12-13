@@ -56,8 +56,10 @@ def main():
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         dbus.mainloop.glib.threads_init()
 
-        if not actions.initializer.is_initialized(args) and \
-                args.action not in ("init", "container", "log"):
+        # A fresh install has the images but no configuration: the container service sets
+        # Android up from them (ensure_initialized).
+        if args.action not in ("init", "container", "log") and \
+                not actions.initializer.ensure_initialized(args):
             print('cella is not initialized, run "cella init" as root')
             return 0
 

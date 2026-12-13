@@ -9,6 +9,7 @@ package is the image work in a later phase.
 import glob
 import os
 import re
+import stat
 import struct
 import zipfile
 
@@ -991,6 +992,32 @@ def setup_requests(choices):
         if choices.get(name):
             requests.append(("component", name))
     return requests
+
+
+def preinstalled_images(paths):
+    """The first folder with both a system and a vendor image (the cella-images package's, or the
+    owner's own copy in /etc/waydroid-extra/images), or None."""
+    def image_exists(path):
+        try:
+            mode = os.stat(path).st_mode
+        except OSError:
+            return False
+        return stat.S_ISREG(mode) or stat.S_ISBLK(mode)
+    for path in paths:
+        if image_exists(os.path.join(path, "system.img")) and image_exists(os.path.join(path, "vendor.img")):
+            return path
+    return None
+
+
+def setup_missing(states, names):
+    """The setup's components that aren't installed (yet) by the container service's states."""
+    return [name for name in names if str(states.get(name, {}).get("state", "")) != "on"]
+
+
+def network_up(state):
+    """connman's Manager State: "ready" is connected while its online check hasn't passed (or is
+    turned off), so it counts too."""
+    return str(state) in ("ready", "online")
 
 
 def watch_tick(seen, misses, elapsed, alive):

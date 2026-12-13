@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    19
+Release:    20
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -152,6 +152,23 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-20
+- Android starts on a fresh install. Nothing ran `cella init` there, so every start, the setup
+  wizard's choices included, ended with "not initialized". The container service now sets
+  Android up from the preinstalled images (the cella-images package, or the owner's copy in
+  /etc/waydroid-extra/images) when nothing is set up: at its start, and when a cella command or
+  Settings asks. It is offline and leaves an existing setup alone.
+- Settings > cella shows Android's version, API level and security patch before Android's first
+  start too: the container service reads them from the system image (mounted read-only for a
+  moment) when it is newer than what it saved at the last start.
+- The setup wizard asks about Android apps right after the network step, connected or skipped,
+  instead of before it. "Use Android apps" is on that first page: off, nothing is set up,
+  downloaded or started until it is turned on in Settings > cella.
+- The wizard's choices are carried out once there is a network, however long that takes:
+  microG, Aurora Store and F-Droid are tried again every 15 minutes until they are installed, and
+  the request stays until then, so the next login goes on with it. It used to give up after two
+  hours and forget the request.
+
 * Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-19
 - Requires python3-gbinder 1.3.1+git7+cella1 or newer. Chum's python3-gbinder "1.3.1+git7" is
   built from gbinder-python 1.1.2, whose read_byte_array turns the data pointer into a Python

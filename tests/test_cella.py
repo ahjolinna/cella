@@ -188,6 +188,37 @@ class ComponentTest(unittest.TestCase):
         choices.update(microg=False, aurora=False)
         self.assertEqual(cella.setup_requests(choices), [("component", "fdroid")])
 
+    def test_setup_retries_until_installed(self):
+        # Only "on" counts: off (a failed download) and working stay missing, as does no answer.
+        states = {"microg": {"state": "on"}, "aurora": {"state": "off"}, "fdroid": {"state": "working"}}
+        self.assertEqual(cella.setup_missing(states, ["microg", "aurora", "fdroid"]), ["aurora", "fdroid"])
+        self.assertEqual(cella.setup_missing({}, ["microg"]), ["microg"])
+        self.assertEqual(cella.setup_missing(states, []), [])
+
+    def test_network_up(self):
+        for state in ("ready", "online"):
+            self.assertTrue(cella.network_up(state))
+        for state in ("", "idle", "offline", "association"):
+            self.assertFalse(cella.network_up(state))
+
+    def test_preinstalled_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            etc, usr = os.path.join(tmp, "etc"), os.path.join(tmp, "usr")
+            for folder in (etc, usr):
+                os.mkdir(folder)
+            self.assertIsNone(cella.preinstalled_images([etc, usr]))
+            for name in ("system.img", "vendor.img"):
+                open(os.path.join(usr, name), "w").close()
+            # Only a system image in /etc: the package's folder.
+            open(os.path.join(etc, "system.img"), "w").close()
+            self.assertEqual(cella.preinstalled_images([etc, usr]), usr)
+            # The owner's own pair in /etc wins, also as links.
+            os.symlink(os.path.join(usr, "vendor.img"), os.path.join(etc, "vendor.img"))
+            self.assertEqual(cella.preinstalled_images([etc, usr]), etc)
+            # A dangling link doesn't count.
+            os.remove(os.path.join(usr, "vendor.img"))
+            self.assertIsNone(cella.preinstalled_images([etc, usr]))
+
     def test_wizard_defaults(self):
         # The owner's choice: cella, microG (preconfigured) and Aurora Store; F-Droid offered.
         self.assertTrue(cella.SETUP_DEFAULTS["microg"] and cella.SETUP_DEFAULTS["aurora"])
@@ -200,6 +231,12 @@ class ComponentTest(unittest.TestCase):
         for name, _ in cella.MICROG_SERVICES:
             self.assertIn('"microg_{}"'.format(name), wizard)
             self.assertIn("property bool {}: true".format(name), wizard)
+        # The owner's wish: cella's step comes after the network step (this page hosts it), and
+        # "Use Android apps" is on the first page, not hidden in Advanced options.
+        self.assertIn("NetworkCheckDialog {", wizard)
+        self.assertLess(wizard.index("NetworkCheckDialog {"), wizard.index("id: cellaComponent"))
+        self.assertLess(wizard.index('qsTr("Use Android apps")'), wizard.index("id: advancedPage"))
+        self.assertIn('setup.setValue("pending", useCella)', wizard)
 
     def test_retry_delays(self):
         delays = [cella.download_retry_delay(i) for i in range(8)]

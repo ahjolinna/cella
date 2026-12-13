@@ -8,6 +8,8 @@ import os
 import glob
 import shutil
 import signal
+import subprocess
+import tempfile
 import threading
 import tools.cella
 import tools.config
@@ -62,8 +64,56 @@ def save_android_info(rootfs):
         logging.debug("Android version info: %s", err)
 
 
-def android_info():
+def _image_info_stale(images_path):
+    """The system image, if the saved info is older than it (or missing)."""
+    system = os.path.join(images_path or "", "system.img")
+    if not images_path or not os.path.exists(system):
+        return None
+    try:
+        if os.path.getmtime(ANDROID_INFO_FILE) >= os.path.getmtime(system):
+            return None
+    except OSError:
+        pass
+    return system
+
+
+def save_image_android_info(system):
+    """The same from the system image itself, for an Android that hasn't run since the image came:
+    a fresh install, or a new image. Mounted read-only for a moment, in /run."""
+    mnt = tempfile.mkdtemp(prefix="cella-info-", dir="/run")
+    try:
+        subprocess.run(["mount", "-o", "ro,loop", system, mnt], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
+        try:
+            save_android_info(mnt)
+        finally:
+            subprocess.run(["umount", mnt], check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError) as err:
+        logging.debug("Android version info from %s: %s", system, err)
+    finally:
+        with suppress(OSError):
+            os.rmdir(mnt)
+
+
+def _images_path(args):
+    try:
+        path = tools.config.load(args)["waydroid"]["images_path"]
+        if path and os.path.exists(os.path.join(path, "system.img")):
+            return path
+    except Exception as err:
+        logging.debug("Images path: %s", err)
+    return actions.initializer.preinstalled_images_path()
+
+
+def android_info(args=None):
     info = {"release": "", "sdk": "", "security_patch": ""}
+    if args is not None and os.geteuid() == 0:
+        actions.initializer.auto_init(args)
+        system = _image_info_stale(_images_path(args))
+        # While Android runs, its start has already saved the info from the mounted image.
+        if system and (not actions.initializer.is_initialized(args)
+                       or helpers.lxc.status(args) == "STOPPED"):
+            save_image_android_info(system)
     try:
         with open(ANDROID_INFO_FILE) as f:
             saved = json.load(f)
@@ -154,8 +204,11 @@ class DbusContainerManager(dbus.service.Object):
     @helpers.logging.log_exceptions
     @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='a{ss}')
     def GetAndroidInfo(self):
-        """Android version, API level and security patch of the image (Settings)."""
-        return android_info()
+        """Android version, API level and security patch of the image (Settings).
+
+        Sets Android up first if nothing has (auto_init): `cella` commands call this for that.
+        """
+        return android_info(self.args)
 
     @helpers.logging.log_exceptions
     @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='a{ss}')
@@ -407,6 +460,9 @@ def start(args):
 
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, sigint_handler, None)
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, sigint_handler, None)
+
+    # A fresh install: set Android up before answering anyone (auto_init).
+    actions.initializer.auto_init(args)
 
     initializer = actions.initializer.DbusInitializer(mainloop, dbus.SystemBus(), '/Initializer', args)
     _container_manager = DbusContainerManager(mainloop, dbus.SystemBus(), '/ContainerManager', args)
