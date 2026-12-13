@@ -817,7 +817,17 @@ There's no single hog, which is why the session stays warm.
        - Upstream Waydroid's own handling of host codecs on Halium was not searched; do that before
          writing step 3.
 
-  4. **Guest build 18** (the owner asked 2026-12-13 23:40; started 23:41). It has hardware/waydroid 0008 (Settings to
+  4. **Guest build 18** (the owner asked 2026-12-13 23:40; started 23:41). **Built 00:16 (23 min), BROKEN on
+     the tablet** (installed 00:20, rolled back to cella-images 17 at 00:25; the 18 RPM is in the port's
+     build/held/, not in the local repo): SurfaceFlinger aborts at start, "Invalid skiaCacheLimit (size:
+     0x0) ... fail to find the largest display?", zygote restarts forever. Cause: hardware/waydroid 0008.
+     The ctl's first window is what calibrates the display size (wayland-hwc.cpp create_window,
+     `calibrating`); with waydroid.background_start (cella's default) 0008 makes no window, so 0x0.
+     Idea for a real fix: keep the calibration window but skip the 1x1 buffer when the first configure
+     already gave req_width/height (lipstick does: xdg-shell configures the initial commit), so the
+     surface never maps; else fall back to full_width/height. Test with a module-only build
+     (hwcomposer.waydroid) on the tablet before any image. The other build-18 changes checked in out/:
+     services.jar has both notice fixes, the AV1 entry is gone, SettingsProvider rebuilt. It has hardware/waydroid 0008 (Settings to
      the switcher), stagefright 0001 (AV1) and the four tidy-ups in §4's table. Use the incremental
      command in §4 with the RAM caps of the last full analysis (18GiB/50), then deploy as in §4 and
      restart Android.
