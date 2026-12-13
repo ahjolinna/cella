@@ -46,6 +46,12 @@ what 1.6.3-20 (4d1cc19) and -21 (acc4afc) do about them:
 - **microG and Aurora failed together** (found on the tablet with 1.6.3-20): both jobs downloaded to
   `download-0.apk`, and the wizard's setup runs them at once. 1.6.3-21: `tools.cella.download_names`
   puts the component in the name. Settings installs one at a time and never hit it.
+- **Offline after the wizard** (owner: Android should set up offline; only the stores and microG need
+  the network): Android was already set up offline (`cella setup` goes through ensure_initialized).
+  1.6.3-22 (c5268c5, installed 23:38) starts Android once right away when offline, writes
+  `/apps/cella/setup/status` (network/installing/retry), which Settings > cella shows under "Android
+  is", and posts a notification while offline (id in `/apps/cella/setup/notification`, closed when
+  done). Tested on the tablet with the network check faked offline for three checks.
 - **USB offers only "Charging"**: the debug image's USB fallback (port HANDOVER §10); fixed in the port.
 
 **The old install (checked 2026-12-13 17:10, before the fresh install):**
