@@ -1,0 +1,110 @@
+From b6814b88ed0e0bb9dc0c66cc5fa18834e0e97b85 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:40:59 +0200
+Subject: [PATCH] hwcomposer: the bootstrap window calibrates without mapping
+
+At start the HAL made the "Waydroid" full-UI toplevel and, with
+waydroid.background_start (the default), dropped it at once. It still
+mapped on the host: a configure, then a 1x1 buffer for the calibration
+and a 1x1 background buffer, so the host compositor raised a new window
+over the app in front and, when it went, showed its app switcher. On
+Sailfish OS, Settings went to the switcher every time Android was
+restarted from it.
+
+The window is still made, because it is what calibrates the display
+size: without it (cella's guest build 18) the display stayed 0x0 and
+SurfaceFlinger aborted ("Invalid skiaCacheLimit"). When it only
+calibrates, display->calibrate_unmapped tells window::create to attach
+no buffer at all: the size comes from the initial configure (xdg-shell
+hosts such as lipstick send it for the bufferless commit), else from the
+output size as before.
+---
+ hwcomposer/hwcomposer.cpp  | 11 ++++++++++-
+ hwcomposer/wayland-hwc.cpp | 18 ++++++++++++++++++
+ hwcomposer/wayland-hwc.h   |  4 ++++
+ 3 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 8a54c57..26d7edf 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -1228,8 +1228,17 @@ static int hwc_open(const struct hw_module_t* module, const char* name,
+     init_cursor_handler(pdev);
+ 
+     // This is the full-ui window, so it follows full-ui's composition choice.
++    // It also calibrates the display size, so it is always made. When it goes
++    // at once (waydroid.background_start, the default) it gets no buffer and
++    // never maps: mapped, the host compositor raised it over the app the user
++    // is in, and on Sailfish OS Settings went to the app switcher each time
++    // Android was restarted from it. Without the window at all the display
++    // stayed 0x0 and SurfaceFlinger aborted (cella's guest build 18).
++    const bool keep_first_window = !property_get_bool("waydroid.background_start", true);
++    pdev->display->calibrate_unmapped = !keep_first_window;
+     auto first_window = window::create(pdev->display->ctl.get(), pdev->use_subsurface, "Waydroid", "0", {0, 0, 0, 255});
+-    if (!property_get_bool("waydroid.background_start", true)) {
++    pdev->display->calibrate_unmapped = false;
++    if (keep_first_window && first_window) {
+         pdev->display->windows.add("Waydroid", std::move(first_window));
+         property_set("waydroid.active_apps", "Waydroid");
+     } else {
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index d29edd2..6769533 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -1273,6 +1273,15 @@ window::create(struct wl_conn *conn, bool use_subsurfaces, std::string appID, st
+             wp_fractional_scale_v1_add_listener(fs, &fractional_scale_listener, conn);
+         }
+ 
++        if (display->calibrate_unmapped) {
++            /* A window that only calibrates and goes gets no buffer: with one
++             * it maps, and the host raises it over the app the user is in
++             * (lipstick then shows its app switcher when it goes). The initial
++             * configure carries the size on xdg-shell hosts such as lipstick;
++             * the output size below covers the rest. One more roundtrip for
++             * the scale events. */
++            wl_display_roundtrip(conn->display);
++        } else {
+         // Some compositors fail to give us a window size or scale without a buffer attached
+         // See: https://github.com/swaywm/sway/issues/2176
+         // Some other compositors may refine the window size after a buffer is attached (Hyprland)
+@@ -1283,6 +1292,7 @@ window::create(struct wl_conn *conn, bool use_subsurfaces, std::string appID, st
+             wp_viewport_set_destination(window->viewport, display->req_width, display->req_height);
+         wl_surface_commit(window->surface);
+         wl_display_roundtrip(conn->display);
++        }
+ 
+         if (fs) {
+             wp_fractional_scale_v1_destroy(fs);
+@@ -1308,6 +1318,14 @@ window::create(struct wl_conn *conn, bool use_subsurfaces, std::string appID, st
+     if (conn->wm_base && (calibrating || taskID == "0" || taskID == "none"))
+         xdg_surface_set_window_geometry(window->xdg_surface, 0, 0, display->width, display->height);
+ 
++    /* Calibration only (hwc_open, background start): no background buffer
++     * either, so the surface stays unmapped until the caller destroys it. */
++    if (display->calibrate_unmapped) {
++        wl_shm_pool_destroy(pool);
++        munmap(shm_data, 4);
++        return window;
++    }
++
+     struct wl_region *region = wl_compositor_create_region(conn->compositor);
+     if (color.a == 0) {
+         wl_surface_set_input_region(window->surface, region);
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index cb20057..8aa2381 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -790,6 +790,10 @@ struct display {
+     std::unique_ptr<cursor_handler> cursor_handler;
+ 
+     bool isMaximized;
++    /* hwc_open's bootstrap window when it only calibrates and goes at once
++     * (waydroid.background_start): window::create then attaches no buffer, so
++     * the surface never maps on the host. */
++    bool calibrate_unmapped = false;
+     sp<IWaydroidTask> task;
+ 
+     const hwc_procs_t *procs;
+-- 
+2.56.1
+

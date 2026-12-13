@@ -325,7 +325,7 @@ are in no image yet: they wait for build 18**, which is on hold until the owner 
 | hardware/waydroid 0005 | Waydroid's stub sensors HAL service: the A17 guest had AOSP's example HAL, a fixed accelerometer | 13 |
 | hardware/waydroid 0006 | pause Android while lipstick shows its window as a cover or hides it (picture covers) | 16 |
 | hardware/waydroid 0007 | end a closed card's app at once, and keep its last frame off a new card | 17 |
-| **hardware/waydroid 0008** | make the full-UI "Waydroid" window only when it is kept (`waydroid.background_start` false). It mapped for a moment at every start, so lipstick raised it and dropped to the switcher (§5) | **none: 18** |
+| **hardware/waydroid 0008** | the bootstrap full-UI window calibrates without mapping (no buffer) when it isn't kept (`waydroid.background_start`). It mapped for a moment at every start, so lipstick raised it and dropped to the switcher (§5). The first version (no window at all) left the display 0x0: build 18 crashed SurfaceFlinger | **none: 19** |
 | frameworks/waydroid 0001 | WayDroidService keeps its PackageMonitor in a field (A17 holds it weakly → GC'd → no install/remove events) | ≤ 11 |
 | frameworks/waydroid 0002 | publish the display rotation (`waydroid.display_rotation`) for the hwcomposer | 12 |
 | frameworks/waydroid 0003 | `closeTask`, which ends a closed task's app at once (removeTask waited ~10 s for the next idle) | 17 |
@@ -827,7 +827,18 @@ There's no single hog, which is why the session stays warm.
      already gave req_width/height (lipstick does: xdg-shell configures the initial commit), so the
      surface never maps; else fall back to full_width/height. Test with a module-only build
      (hwcomposer.waydroid) on the tablet before any image. The other build-18 changes checked in out/:
-     services.jar has both notice fixes, the AV1 entry is gone, SettingsProvider rebuilt. It has hardware/waydroid 0008 (Settings to
+     services.jar has both notice fixes, the AV1 entry is gone, SettingsProvider rebuilt.
+     - **0008 reworked** (owner: "Fix 0008 properly first"): hardware/waydroid b6814b8 (amended b5017ea; patch
+       re-exported as 0008-hwcomposer-the-bootstrap-window-calibrates-without-m.patch). The bootstrap window
+       is always made, and with background_start `display->calibrate_unmapped` makes window::create attach
+       neither the calibration 1x1 buffer nor the background buffer (early return), so it never maps.
+     - **Live test on the tablet since 00:53**: module build 19-hwc (`m hwcomposer.waydroid`, 10 min) in
+       `/var/lib/waydroid/overlay/vendor/lib64/hw/hwcomposer.waydroid.so` on top of guest 17 (delete it and
+       restart Android to undo). Android ready in 25 s, geometry scale 1 1200x2000 full 1200x2000 (same as
+       17), guest hash matches. The window's creation can't be seen in logcat (logd starts later) and
+       lipstick logs nothing: the owner checks Settings > cella restart and an app by eye. **Owner 01:00:
+       "those 2 things work"** (Settings stays in front after restarting Android; apps show normally).
+       Then guest build 19 (= 18 with the reworked 0008). It has hardware/waydroid 0008 (Settings to
      the switcher), stagefright 0001 (AV1) and the four tidy-ups in §4's table. Use the incremental
      command in §4 with the RAM caps of the last full analysis (18GiB/50), then deploy as in §4 and
      restart Android.
