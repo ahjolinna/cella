@@ -1009,6 +1009,13 @@ def preinstalled_images(paths):
     return None
 
 
+def download_names(component_id, count):
+    """Download file names for a component's APKs. The component is in the name: the wizard's
+    setup runs microG's and Aurora's jobs at the same time, and with download-<n>.apk both wrote
+    the same file (Aurora "failed its check" on microG's bytes, and its cleanup took microG's)."""
+    return ["download-{}-{}.apk".format(component_id, i) for i in range(count)]
+
+
 def setup_missing(states, names):
     """The setup's components that aren't installed (yet) by the container service's states."""
     return [name for name in names if str(states.get(name, {}).get("state", "")) != "on"]

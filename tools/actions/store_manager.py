@@ -393,7 +393,8 @@ def _enable(args, component):
     _set(component["id"], status="download")
     version, urls, _ = _release_urls(component)
     os.makedirs(_state_dir(), mode=0o700, exist_ok=True)
-    downloads = [os.path.join(_state_dir(), "download-{}.apk".format(i)) for i in range(len(apps))]
+    downloads = [os.path.join(_state_dir(), name)
+                 for name in tools.cella.download_names(component["id"], len(apps))]
     arch = tools.config.load(args)["waydroid"].get("arch", "arm64")
     # An update while Android runs from the system copy waits for the next container start.
     stage = _android_running(args) and any(os.path.isfile(app_paths(app)["apk"]) for app in apps)

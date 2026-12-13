@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    20
+Release:    21
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -152,6 +152,12 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-21
+- The setup wizard's microG and Aurora Store install together: their downloads had the same file
+  name, and the wizard's setup runs both at once, so Aurora's check read microG's bytes ("the
+  APK's content does not match its signature") and its cleanup removed microG's download. Each
+  component now downloads to its own files. (Settings installs one at a time, which never hit it.)
+
 * Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-20
 - Android starts on a fresh install. Nothing ran `cella init` there, so every start, the setup
   wizard's choices included, ended with "not initialized". The container service now sets

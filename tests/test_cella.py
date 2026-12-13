@@ -195,6 +195,12 @@ class ComponentTest(unittest.TestCase):
         self.assertEqual(cella.setup_missing({}, ["microg"]), ["microg"])
         self.assertEqual(cella.setup_missing(states, []), [])
 
+    def test_download_names_per_component(self):
+        # Parallel jobs (the wizard's setup) must never share a download file.
+        names = [n for c in ("microg", "aurora", "fdroid") for n in cella.download_names(c, 3)]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(cella.download_names("aurora", 1), ["download-aurora-0.apk"])
+
     def test_network_up(self):
         for state in ("ready", "online"):
             self.assertTrue(cella.network_up(state))
