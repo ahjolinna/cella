@@ -274,7 +274,147 @@ HALIUM_17 by itself.
   - Image (device/waydroid/waydroid 0003, vendor/lineage 0001): no Bluetooth (HAL, manifest entry,
     feature withdrawn by cella_unavailable_features.xml), AudioFX, Seedvault (backup transport back to
     AOSP's), WaydroidUpdater. Changes PRODUCT_PACKAGES: the next guest build reruns the Soong analysis.
+    Build 16 still sets Seedvault's transport: a product overlay (PRODUCT_PACKAGE_OVERLAYS, Lineage's
+    overlay/common) outranks a device one (DEVICE_PACKAGE_OVERLAYS), so device/waydroid's
+    def_backup_transport lost. vendor/lineage (uncommitted, for build 17) moves Lineage's into
+    overlay/seedvault, added only with Seedvault. def_backup_transport seeds a fresh userdata only.
+    Still in: LineageOS's own Updater (org.lineageos.updater, vendor/lineage common.mk) and the
+    com.android.bt APEX (mainline; its service doesn't start without the feature).
   - Not changed: Dalvik heap (waydroid-init sets it from RAM at boot: 256m/512m here, Jolla 128m/256m).
+- **Closing a card took ~10 s, the game's sound playing on.** Android's removeTask kills a removed
+  task's processes only once its activities have stopped (ActivityTaskSupervisor
+  killTaskProcessesIfPossible: "has an activity not stopped"), i.e. after the next activity
+  (FallbackHome, restarted after lmkd) went idle. Meanwhile WMS's taskRemoved (sent when removal
+  *starts*) made the hwcomposer forget the task, the still-drawing app self-healed it into a new
+  card, lipstick activated that and the hwcomposer setFocusedTask()ed the dying task. Fix (guest
+  build 16): IPlatform.closeTask (16th method, frameworks/waydroid) = removeTask + killUid for
+  app uids (>= 10000; Settings shares system_server's uid), not force-stop (alarms/pushes keep
+  working); the task HAL's removeTask calls it and falls back to removeTask on an old framework;
+  the hwcomposer keeps a 30 s tombstone per removed task (display::removed_tasks, task_closing).
+  Jolla's Android side has IAlienService closeApp/forceStopPackage (names only, JP26).
+- **Covers: picture (default) or live, Settings > cella (1.6.3-13 + guest build 16).** lipstick
+  tells an alien_surface hidden (off screen) or cover (QWindow::Minimized, in the switcher) — the
+  same signal native covers get; lipstick sends no wl_surface.enter/leave. The hwcomposer used to
+  ack and ignore it, and WayDroid-ATV's system.prop sets persist.waydroid.unfocused_doze_ms=0,
+  which switched its whole screen-power logic off: Android never slept, a game ran on with the
+  display off. Now with waydroid.live_covers=false (non-persist; the session writes it at boot
+  and on dconf /apps/cella/live_covers changes, thawing a frozen Android for the binder call)
+  an off-screen alien window counts as invisible, the doze gate opens for lipstick, and after
+  500 ms with every window off screen KEY_SLEEP puts Android to sleep (dozing keeps the last frame
+  on the card = the picture). Back on screen: cancel the check, KEY_WAKEUP, reassert focus.
+  Jolla (JP26) has notifyAppHidden/homeResumed and isBackgroundEnabled/setBackgroundEnabled.
+  Porter sources (hadk-faq, HADK HOT, porters archive) have nothing on Waydroid covers.
+  Build 16's picture covers were black: going to sleep, DisplayPowerController fades the screen
+  out with ColorFade (a black layer drawn over everything) before SurfaceFlinger stops, so the
+  last frame kept on the card was black. Build 17's device overlay sets
+  config_displayColorFadeDisabled (AOSP's switch): the screen goes off with the app's frame.
+- **Android had no video decoder (YouTube: "fmt.noneavailable", canH264Main.0).** `dumpsys
+  media.player` listed audio decoders and encoders only. On a hybris host the container sees the
+  host's /vendor as /vendor_extra, and WayDroid's MediaCodecsXmlParser.h searches /odm_extra/etc
+  and /vendor_extra/etc before /vendor/etc: the host's (Samsung's) media_codecs.xml won, the guest's,
+  which includes media_codecs_ffmpeg_c2.xml, was never read ("component 'c2.ffmpeg.h264.decoder'
+  not found in xml"), and WayDroid's Codec2InfoBuilder patch drops AOSP's c2.android video
+  decoders unless ro.hardware.gralloc is minigbm (here qcom). The host's own codecs can't help:
+  the guest's VINTF declares no OMX ("Cannot find an IOmxStore service") and the Codec2 client sees
+  only the container's stores (ffmpeg, software, __ApexCodecs__). Fix (cella 1.6.3-14):
+  ro.media.xml_variant.codecs=_ffmpeg_c2 makes the parser look for media_codecs_ffmpeg_c2.xml,
+  which only the guest has (a standalone <MediaCodecs>; the guest's top file adds only
+  max-video-encoder-input-buffers=12). mediaserver keeps the list it got at boot, so it takes an
+  Android restart. Test without one: `start media.codeclist.generator; service call
+  media.codeclist.generator 1` and read its log. Porter sources: nothing (one 2025 line asking
+  about vendor_extra's priority). YouTube itself doesn't need these: it decodes AV1 in the app.
+- **YouTube: "playback error" on every video, after a few minutes of working (2026-12-13).** Not
+  cella: the owner's microG (0.3.18) has device attestation (DroidGuard) off, its default
+  (DroidGuardPreferences.isEnabled defaults to false). YouTube asks for a player check
+  (`yt_player_ias`) before each video and a PoToken; microG answers "DroidGuard should not be
+  available locally" and its fallback throws NotImplementedError (DroidGuardHandleImpl.snapshot),
+  PoTokens "response token data is missing or empty". YouTube let the first video play, then a
+  reload (on return from the switcher) and every new video failed: "fmt.noneavailable",
+  PLAYER_ERROR within 10 ms of loadVideo. Turning attestation on is the owner's choice (it runs
+  Google's DroidGuard code). Logs: grep GmsGuardHandleImpl/DGFallback/PoTokens.
+- **"Android settings" opened nothing.** WayDroidService.frontOrLaunch fronts any task whose
+  activities belong to the package (findTaskForPackage), and Settings' FallbackHome, a home task
+  the composer never shows (blacklisted_apps), is com.android.settings too. cella 1.6.3-15 opens
+  Settings by its action (tools.cella.LAUNCH_ACTIONS, IPlatform.launchIntent); the guest skips home
+  tasks from build 18 (frameworks/waydroid, uncommitted).
+- **microG has no grid icon:** WayDroid's user_manager system_apps list (com.google.android.gms
+  among them) writes NoDisplay=true. Settings > cella has a microG button (1.6.3-15), shown when
+  ~/.local/share/applications/waydroid.com.google.android.gms.desktop exists.
+- **JP26's Android setup (names/structure only, for a cella equivalent).** jolla-startupwizard
+  has AppSupportDialog/AppSupportAdvancedPage (the tablet's 0.8.23 has them too, but they install
+  Jolla's Android support from the Jolla Store). Advanced options: components (Connectivity,
+  Compatibility: microG) and microG online services: device registration, cloud messaging,
+  device attestation, network location, Store device sync; "Disable online services", "Reset to
+  defaults". The wizard writes /var/lib/jolla-startupwizard/microg.xml; aliendalvik-microg's
+  appsupport.conf.d/20-microg.conf binds /opt/appsupport/etc/microg.xml to system/etc/microg.xml.
+  That file is microG's own defaults mechanism (play-services-base SettingsProvider reads
+  /system/etc/microg.xml and /<partition>/etc/microg.xml; keys like checkin_enable_service,
+  gcm_enable_mcs_service, safetynet_enabled, droidguard_enabled). The wizard's own extension hook
+  is extensions/PageAfterFingerPrint.qml (main.qml line 62 on the tablet). Aurora on JP26 is an
+  RPM (harbour-apk-com.aurora.store); cella installs Aurora's signed release (STORE).
+- **microG / Aurora Store / F-Droid components and the wizard step (cella 1.6.3-15).**
+  Owner's decisions (2026-12-13): cella's own wizard step with Advanced options (cella, microG
+  plus its online services, Aurora Store, F-Droid); official microG as a privileged system app;
+  services all on (attestation too); F-Droid an ordinary app; wizard defaults cella+microG+Aurora.
+  - tools/actions/store_manager.py is now generic (tools.cella.COMPONENTS: MICROG from GitHub
+    microg/GmsCore, cert 9bd06727...; STORE (Aurora) from GitLab; FDROID f-droid.org/F-Droid.apk,
+    cert 43238d51...). D-Bus: GetComponent(s)/GetComponents/SetComponent(sb)/
+    GetMicrogServices/SetMicrogServices(b,as); the old Get/SetPrivilegedStore remain.
+  - System apps: overlay/system/priv-app/<dir>/<dir>.apk plus lib/<isa>/*.so. Android doesn't
+    unpack a bundled app's libs: a priv-app directory is a "cluster install" and looks in
+    <dir>/lib/arm64 (PackageAbiHelperImpl). The allowlist = every permission the APK requests
+    (apk.requested_permissions): ro.control_privapp_permissions=enforce makes a missing
+    privileged entry fatal at boot. microG: 14 privileged perms, Companion 3, all covered.
+    repair_native_libs unpacks libs for system APKs that lack them (Aurora's
+    libandroidx.graphics.path.so was never unpacked before).
+  - Signature spoofing: LineageOS's ComputerEngine.isMicrogSigned/generateFakeSignature, only for
+    microG's real key: works for system and user installs alike.
+  - A user install signed with another key is refused (Android would delete it with its data).
+    After turning on, the next unlock runs pm uninstall-system-updates only if the update is not
+    newer than the system copy. Turning off needs Android running (installs an ordinary copy
+    first, keeps data).
+  - microG's defaults: overlay/system/etc/microg.xml, a SharedPreferences map (microG's
+    SettingsProvider reads /system/etc/microg.xml; a default counts until changed in microG).
+    sysconfig cella-microg.xml: allow-in-power-save for GmsCore.
+  - Wizard: sfos/wizard/PageAfterFingerPrint.qml in /usr/share/jolla-startupwizard/extensions
+    (main.qml's extension slot; acceptDestination networkCheckComponent, checked in a harness on
+    the tablet). It writes /apps/cella/setup/* and starts cella-setup.service (`cella setup`):
+    it waits for the container service's downloads (network retries up to 2 h), then starts
+    Android once. cella-boot.service re-runs it at login while setup/pending is true.
+  - Not yet tested on the device: the real wizard (needs a fresh setup), the Settings section's
+    D-Bus calls, a real microG switch. Host end-to-end download/verify/layout test passed.
+- **Android Settings exits at once: "Device is not provisioned".** cella disables
+  org.lineageos.setupwizard (SHELL_PACKAGES), which sets global device_provisioned and secure
+  user_setup_complete when it finishes; SettingsHomepageActivity finishes itself without them
+  (the launch itself worked: task created, removed 33 ms later). cella 1.6.3-16 sets both at
+  unlock (PROVISIONED_SETTINGS); device overlay SettingsProvider config.xml
+  def_device_provisioned/def_user_setup_complete true from build 18 (no product overlay sets
+  them). Nothing in hadk-faq/HOT/porters archive.
+- **Settings > cella > Restart Android did nothing** (2026-12-13): the page's poll saw the
+  session leave the bus and called StartUnit while systemd still had the unit active, a no-op.
+  1.6.3-16 uses RestartUnit. Start right after Stop has the same race in principle.
+- **microG as a system app works** (verified 2026-12-13 09:23 boot): both packages SYSTEM +
+  PRIVILEGED from /system/priv-app after the unlock's uninstall-system-updates, privileged
+  permissions granted, deviceidle whitelist, /system/etc/microg.xml read from the overlay.
+  Updates (1.6.3-16): CheckComponentUpdate compares versionCodes from the release's asset names
+  with the system APKs; while Android runs a download is staged in cella-store/staged-<id> and
+  prepare_overlay puts it in place at the next container start.
+- **Android notifications at every start** (2026-12-13, owner: "pointless spam"):
+  - "Charging this device via USB": UsbDeviceManager (legacy handler) reads the host's
+    /sys/class/android_usb/android0/state (CONFIGURED) and its uevents. persist.charging.notify=0
+    in BOOT_PROPS (1.6.3-17). Hiding sysfs wouldn't stop the uevents.
+  - LineageOS Trust onboarding ("Discover Trust", id 89) at boot until trust_interface_hinted=1;
+    after that its warnings (SELinux, keys) unless secure trust_warnings=0. 1.6.3-17 sets both at
+    unlock with `content` on content://lineagesettings. `content` is app_process: it needs
+    cella's attach env (BOOTCLASSPATH etc. from android_env_attach_options); a bare lxc-attach
+    aborts.
+  - "Missing DMA-BUF support": WayDroidService, no /dev/dma_heap on the 4.14 kernel; codecs
+    already fall back to gralloc. Build 18 drops the notification (log line kept).
+  - "Configure wayland_keyboard": KeyboardLayoutManager, the compositor's keyboard pipe has no
+    layout. Build 18 skips devices named wayland_* in maybeUpdateNotification (frameworks/base).
+  - microG "Configuration required": no location_online_source. Owner chose beaconDB:
+    MICROG_STRINGS in microg.xml when location is on (microG 0.3.18 reads <string> defaults);
+    prepare_overlay rewrites an older file with the same services.
 - **A root-side change needs the container manager restarted.** waydroid-container.service is a
   daemon: until 1.6.3-9 an upgrade left it on the old code (lxc.py ignored the new socket). The spec now
   try-restarts it on upgrade, which stops Android once.
