@@ -256,7 +256,14 @@ HALIUM_17 by itself.
   `player` group; PulseAudio reads it at its start (restart pulseaudio.service, or reboot).
   Check: `pactl list clients` shows binary "cella", user defaultuser; the sink input has
   policy.group "player". If PulseAudio restarts while Android runs, ATV's HAL doesn't reconnect
-  (call_once): restart Android. Jolla's AAS (JP26): host bridge appsupportaudio as defaultuser,
+  (call_once): restart Android. **Intermittent no-sound (2026-12-13, 1 start in 6, fixed 1.6.3-18):**
+  PulseAudio turns on SO_PASSCRED per connection only after accepting it; the kernel adds a
+  sender's credentials implicitly only before accept or after that, so an AUTH the bridge sent in
+  between arrived as uid 65534 and was refused. The bridge now sends the handshake with explicit
+  SCM_CREDENTIALS, as libpulse does (test_pulse_bridge_sends_credentials reproduces it). Symptom:
+  `dumpsys media.audio_flinger` has only the Telephony Tx output, AudioTrack status -38, YouTube's
+  player restarting ("Cannot create AudioTrack"), green frame/flicker; `setprop ctl.restart
+  vendor.audio-hal-aidl` in the container recovers without an Android restart. Jolla's AAS (JP26): host bridge appsupportaudio as defaultuser,
   libresource, per-output streams (primary, deep buffer, VoIP…) sorted into groups by name.
 - **Android's own volume quieted everything** (5 of 15 while Sailfish's was at its top: the keys only
   reach Sailfish). Guest build 15 sets config_useFixedVolume in the device overlay.

@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    17
+Release:    18
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -149,6 +149,15 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-18
+- Android's sound no longer goes missing after some starts. The PulseAudio bridge passed the audio
+  HAL's AUTH packet on without credentials of its own: the kernel adds the sender's only while
+  the connection waits to be accepted, or once PulseAudio has turned on credential passing for
+  it, which it does after accepting. An AUTH sent in between reached PulseAudio as "nobody", it
+  refused it ("invalid authentication data"), and ATV's HAL, which connects once, left Android
+  without outputs until its next start: every app's AudioTrack failed, and YouTube's player kept
+  restarting. The bridge sends the handshake with its credentials, as libpulse does.
+
 * Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-17
 - Fewer Android notifications at start, about things that belong to Sailfish OS:
   - "Charging this device via USB": Android read the host's USB gadget state and offered USB modes

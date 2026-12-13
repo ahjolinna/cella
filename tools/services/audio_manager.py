@@ -109,7 +109,7 @@ def _bridge(client, pulse, identity, peer):
                 packet, buf = tools.cella.pulse_next_packet(buf)
                 if packet is None:
                     break
-                upstream.sendall(handshake.rewrite(packet))
+                send_with_credentials(upstream, handshake.rewrite(packet))
         if handshake.done:
             if buf:
                 upstream.sendall(buf)
@@ -124,6 +124,21 @@ def _bridge(client, pulse, identity, peer):
             sock.close()
         with _lock:
             _connections.difference_update((client, upstream))
+
+
+def send_with_credentials(sock, data):
+    """Send data with the bridge's credentials attached, as libpulse sends its handshake.
+
+    PulseAudio admits a client of its own user by the credentials that come with its AUTH packet.
+    Without them attached the kernel adds the sender's only while the connection is waiting to be
+    accepted, or once PulseAudio has turned on SO_PASSCRED for it, which it does after accepting
+    and setting the connection up: an AUTH sent in between arrived without credentials, and
+    PulseAudio refused it ("invalid authentication data"). ATV's audio HAL connects only once, so
+    Android then had no sound until its next start (seen once in six starts)."""
+    credentials = _UCRED.pack(os.getpid(), os.getuid(), os.getgid())
+    sent = sock.sendmsg([data], [(socket.SOL_SOCKET, socket.SCM_CREDENTIALS, credentials)])
+    if sent < len(data):
+        sock.sendall(data[sent:])
 
 
 def _pump(source, sink):

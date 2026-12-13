@@ -560,6 +560,47 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(down, b"reply")
         self.assertFalse(bridge.is_alive())
 
+    def test_pulse_bridge_sends_credentials(self):
+        # PulseAudio turns on SO_PASSCRED only after accepting and setting up a connection. An AUTH
+        # that arrived in between carried no credentials unless the bridge attached them itself.
+        import os
+        import socket
+        import struct
+        import threading
+        import time
+        audio_manager = load_audio_manager()
+        identity = cella.pulse_bridge_identity(4321, "defaultuser")
+        ucred = struct.Struct("3i")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "native")
+            pulse = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            pulse.bind(path)
+            pulse.listen(1)
+            got = {}
+
+            def slow_pulse():
+                conn, _ = pulse.accept()
+                time.sleep(0.3)  # the AUTH is sent meanwhile
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+                _, ancillary, _, _ = conn.recvmsg(4096, socket.CMSG_SPACE(ucred.size))
+                got["creds"] = [ucred.unpack(data[:ucred.size]) for level, kind, data in ancillary
+                                if (level, kind) == (socket.SOL_SOCKET, socket.SCM_CREDENTIALS)]
+                conn.close()
+
+            server = threading.Thread(target=slow_pulse)
+            server.start()
+            android, bridge_end = socket.socketpair()
+            bridge = threading.Thread(target=audio_manager._bridge,
+                                      args=(bridge_end, path, identity, 248))
+            bridge.start()
+            android.sendall(pulse_auth(35) + pulse_client_name([]))
+            server.join(5)
+            android.close()
+            bridge.join(5)
+            pulse.close()
+        self.assertEqual(len(got["creds"]), 1)
+        self.assertEqual(got["creds"][0][1:], (os.getuid(), os.getgid()))
+
     def test_bundled_apps(self):
         for package, apk in cella.BUNDLED_APPS.items():
             self.assertTrue(cella.valid_package(package))
