@@ -3,8 +3,9 @@
 //
 // Settings > cella. The Android session is the user unit cella-session.service (started through
 // systemd's user manager, stopped through the session's own D-Bus Stop). Android's version and the
-// Aurora Store switch come from cella's container service on the system bus. The other settings
-// are the user's dconf keys under /apps/cella/, which the session reads when it needs them.
+// microG, Aurora Store and F-Droid switches come from cella's container service on the system bus
+// (store_manager). The other settings are the user's dconf keys under /apps/cella/, which the
+// session reads when it needs them.
 
 import QtQuick 2.6
 import Sailfish.Silica 1.0
@@ -16,18 +17,35 @@ Page {
 
     readonly property string sessionUnit: "cella-session.service"
     property var info: ({})
-    property var store: ({})
+    // microG, Aurora Store and F-Droid (store_manager.state), and microG's online services.
+    property var microgState: ({})
+    property var auroraState: ({})
+    property var fdroidState: ({})
+    property var microgServices: ({})
+    property var requested: ({})
+    property var errors: ({})
     property bool sessionUp
     property bool androidReady
     property bool startRequested
     property bool startFailed
     property double startRequestedAt
     property bool stopRequested
-    property bool restartRequested
-    property bool storeRequested
-    property string storeError
+    // Restart: systemd restarts the session unit (Stop, then Start once the old session is gone).
+    // 1: the old session still answers, 2: it went, waiting for the new one to be ready.
+    property int restartPhase
+    property double restartRequestedAt
+    property bool servicesRequested
+    property string servicesError
+    // microG has an entry in the app grid, hidden like WayDroid's other system apps: the
+    // session writes it when the package is installed and removes it when it goes.
+    property bool microgInstalled
+    readonly property bool microgPresent: microgInstalled || (microgState.installed || "") !== ""
+    readonly property bool restartNeeded: microgState.restart === "true" || auroraState.restart === "true"
+            || microgState.staged === "true" || auroraState.staged === "true"
 
-    readonly property string androidState: stopRequested ? "stopping"
+    readonly property string androidState: restartPhase === 1 ? "stopping"
+            : restartPhase === 2 ? "starting"
+            : stopRequested ? "stopping"
             : androidReady ? "running"
             : (sessionUp || startRequested) ? "starting"
             : "stopped"
@@ -49,6 +67,12 @@ Page {
         id: notifications
         key: "/apps/cella/notifications"
         defaultValue: true
+    }
+
+    ConfigurationValue {
+        id: liveCovers
+        key: "/apps/cella/live_covers"
+        defaultValue: false
     }
 
     DBusInterface {
@@ -95,6 +119,31 @@ Page {
         startUnit(sessionUnit)
     }
 
+    function restartAndroid() {
+        restartPhase = 1
+        restartRequestedAt = Date.now()
+        startFailed = false
+        systemd.typedCall("RestartUnit", [
+            { "type": "s", "value": sessionUnit },
+            { "type": "s", "value": "replace" }
+        ], function() {}, function(error) {
+            console.warn("cella: could not restart", sessionUnit, error)
+            restartPhase = 0
+            startFailed = true
+        })
+    }
+
+    function checkUpdate(name) {
+        requested = setFlag(requested, name, true)
+        errors = setFlag(errors, name, "")
+        container.typedCall("CheckComponentUpdate", [{ "type": "s", "value": name }],
+                            function() { updateComponent(name) },
+                            function(error) {
+                                requested = setFlag(requested, name, false)
+                                errors = setFlag(errors, name, String(error))
+                            })
+    }
+
     function stopAndroid() {
         stopRequested = true
         session.typedCall("Stop", [], function() {}, function() {})
@@ -104,15 +153,106 @@ Page {
         container.typedCall("GetAndroidInfo", [], function(result) { page.info = result }, function() {})
     }
 
-    function updateStore() {
-        container.typedCall("GetPrivilegedStore", [], function(result) {
-            page.store = result
-            if (result.state !== "working")
-                storeRequested = false
+    function setFlag(map, name, value) {
+        var copy = {}
+        for (var key in map)
+            copy[key] = map[key]
+        copy[name] = value
+        return copy
+    }
+
+    function updateComponent(name) {
+        container.typedCall("GetComponent", [{ "type": "s", "value": name }], function(result) {
+            if (name === "microg")
+                microgState = result
+            else if (name === "aurora")
+                auroraState = result
+            else
+                fdroidState = result
+            if (result.state !== "working" && requested[name])
+                requested = setFlag(requested, name, false)
         }, function() {})
     }
 
+    function updateComponents() {
+        updateComponent("microg")
+        updateComponent("aurora")
+        updateComponent("fdroid")
+    }
+
+    function setComponent(name, enabled) {
+        requested = setFlag(requested, name, true)
+        errors = setFlag(errors, name, "")
+        container.typedCall("SetComponent", [{ "type": "s", "value": name }, { "type": "b", "value": enabled }],
+                            function() { updateComponent(name) },
+                            function(error) {
+                                requested = setFlag(requested, name, false)
+                                errors = setFlag(errors, name, String(error))
+                            })
+    }
+
+    function updateServices() {
+        container.typedCall("GetMicrogServices", [], function(result) {
+            microgServices = result
+            servicesRequested = false
+        }, function() {})
+    }
+
+    function setServices(preconfigure, changedKey, changedValue) {
+        var keys = ["checkin", "gcm", "attestation", "location", "vending"]
+        var enabled = []
+        for (var i = 0; i < keys.length; i++) {
+            if (keys[i] === changedKey ? changedValue : microgServices[keys[i]] !== "false")
+                enabled.push(keys[i])
+        }
+        servicesRequested = true
+        servicesError = ""
+        container.typedCall("SetMicrogServices", [{ "type": "b", "value": preconfigure },
+                                                  { "type": "as", "value": enabled }],
+                            function() { updateServices(); updateComponent("microg") },
+                            function(error) {
+                                servicesRequested = false
+                                servicesError = String(error)
+                            })
+    }
+
+    // The status line under a component's switch.
+    function componentStatus(state, error, name) {
+        if (error)
+            return error
+        if (state.state === "working") {
+            if (state.status === "check")
+                return qsTr("Checking for updates…")
+            if (state.status === "network")
+                return qsTr("Waiting for the network…")
+            if (state.status === "download")
+                return qsTr("Downloading…")
+            if (state.status === "install")
+                return qsTr("Installing…")
+            return qsTr("Working…")
+        }
+        if (state.message)
+            return qsTr("Failed: %1").arg(state.message)
+        if (state.restart === "true" || state.staged === "true")
+            return qsTr("Restart Android to finish.")
+        if (state.update === "true")
+            return qsTr("%1 %2 is available.").arg(name).arg(state.latest)
+        if (state.latest && state.installed === "system")
+            return qsTr("%1 %2 is a system app, and up to date.").arg(name).arg(state.version)
+        if (state.pending === "true")
+            return qsTr("%1 installs when Android starts.").arg(name)
+        if (state.installed === "system" && state.version)
+            return qsTr("%1 %2 is a system app.").arg(name).arg(state.version)
+        if (state.installed === "user" && state.version)
+            return qsTr("%1 %2 is installed as an ordinary app.").arg(name).arg(state.version)
+        return ""
+    }
+
     function poll() {
+        if (restartPhase !== 0 && Date.now() - restartRequestedAt > 120000) {
+            restartPhase = 0
+            startFailed = !androidReady
+        }
         session.typedCall("IsReady", [], function(ready) {
             sessionUp = true
             startFailed = false
@@ -121,20 +261,23 @@ Page {
             androidReady = ready
             if (ready)
                 startRequested = false
+            // Ready again; or, back on this page after a while, the new session already is.
+            if (ready && (restartPhase === 2
+                          || (restartPhase === 1 && Date.now() - restartRequestedAt > 45000)))
+                restartPhase = 0
         }, function() {
             sessionUp = false
             androidReady = false
             stopRequested = false
-            if (restartRequested) {
-                restartRequested = false
-                startAndroid()
+            if (restartPhase === 1) {
+                restartPhase = 2
             } else if (startRequested && Date.now() - startRequestedAt > 20000) {
                 // The session never came up (it exits when the container refuses it).
                 startRequested = false
                 startFailed = true
             }
         })
-        updateStore()
+        updateComponents()
     }
 
     function patchDate(text) {
@@ -142,9 +285,24 @@ Page {
         return isNaN(date.getTime()) ? text : date.toLocaleDateString(Qt.locale(), Locale.ShortFormat)
     }
 
+    function checkMicrog() {
+        var xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === XMLHttpRequest.DONE)
+                microgInstalled = xhr.responseText.indexOf("[Desktop Entry]") >= 0
+        }
+        xhr.open("GET", "file://" + StandardPaths.home
+                 + "/.local/share/applications/waydroid.com.google.android.gms.desktop")
+        xhr.send()
+    }
+
+    onAndroidReadyChanged: checkMicrog()
+
     Component.onCompleted: {
         updateInfo()
         poll()
+        checkMicrog()
+        updateServices()
     }
 
     Timer {
@@ -280,6 +438,21 @@ Page {
                 }
             }
 
+            ComboBox {
+                label: qsTr("Android app covers")
+                description: liveCovers.value
+                    ? qsTr("Android apps keep running when they are not on screen, and their covers move. "
+                           + "A game or a video goes on playing, which uses battery and memory.")
+                    : qsTr("An Android app that is not on screen pauses, as on a phone with its screen off, "
+                           + "and its cover shows it as you left it. Music and other playback meant for "
+                           + "the background go on.")
+                currentIndex: liveCovers.value ? 1 : 0
+                menu: ContextMenu {
+                    MenuItem { text: qsTr("picture"); onClicked: liveCovers.value = false }
+                    MenuItem { text: qsTr("live"); onClicked: liveCovers.value = true }
+                }
+            }
+
             Item { width: 1; height: Theme.paddingLarge }
 
             SectionHeader {
@@ -297,31 +470,23 @@ Page {
             }
 
             SectionHeader {
-                text: qsTr("Aurora Store")
+                text: qsTr("Google services")
             }
 
             IconTextSwitch {
                 automaticCheck: false
-                checked: store.state === "on"
-                busy: storeRequested || store.state === "working"
-                enabled: store.available === "true" && !busy
-                icon.source: "image://theme/icon-m-cloud-download"
-                text: qsTr("Install apps without asking")
-                description: qsTr("Downloads Aurora Store's system build from Aurora's own release, checks that "
-                                  + "Aurora signed it and makes it a system app. Aurora Store then installs "
-                                  + "and updates apps without asking each time. Takes effect when Android "
-                                  + "starts again. Turned off while Android runs, Aurora Store stays as an "
-                                  + "ordinary app. Caution: an app with this permission can install any app.")
-                onClicked: {
-                    storeRequested = true
-                    storeError = ""
-                    container.typedCall("SetPrivilegedStore", [{ "type": "b", "value": !checked }],
-                                        function() { updateStore() },
-                                        function(error) {
-                                            storeRequested = false
-                                            storeError = String(error)
-                                        })
-                }
+                checked: microgState.installed === "system"
+                busy: !!requested.microg || microgState.state === "working"
+                enabled: microgState.available === "true" && !busy
+                icon.source: "image://theme/icon-m-sync"
+                text: qsTr("microG")
+                description: qsTr("A free stand-in for Google's services, which many Android apps need: "
+                                  + "accounts, push messages, maps and location. Downloads microG's own "
+                                  + "release, checks that microG signed it and makes it a system app; a "
+                                  + "microG you installed yourself becomes the system app, with its data. "
+                                  + "Takes effect when Android starts again. Turned off while Android "
+                                  + "runs, microG stays as an ordinary app.")
+                onClicked: setComponent("microg", !checked)
             }
 
             Label {
@@ -331,29 +496,156 @@ Page {
                 wrapMode: Text.Wrap
                 font.pixelSize: Theme.fontSizeExtraSmall
                 color: Theme.highlightColor
-                text: {
-                    if (storeError)
-                        return storeError
-                    if (store.message)
-                        return qsTr("Failed: %1").arg(store.message)
-                    if (store.state === "working")
-                        return qsTr("Working…")
-                    if (store.restart === "true")
-                        return qsTr("Restart Android to finish.")
-                    if (store.state === "on" && store.version)
-                        return qsTr("Aurora Store %1 is a system app.").arg(store.version)
-                    return ""
+                text: componentStatus(microgState, errors.microg || "", "microG")
+            }
+
+            Item { visible: microgPresent; width: 1; height: Theme.paddingLarge }
+
+            ButtonLayout {
+                visible: microgPresent
+                Button {
+                    text: qsTr("microG settings")
+                    onClicked: startUnit("cella-launch@com.google.android.gms.service")
+                }
+                Button {
+                    visible: microgState.checkable === "true"
+                    enabled: !requested.microg && microgState.state !== "working"
+                    text: qsTr("Check for updates")
+                    onClicked: checkUpdate("microg")
+                }
+                Button {
+                    visible: microgState.update === "true"
+                    enabled: !requested.microg && microgState.state !== "working"
+                    text: qsTr("Download update")
+                    onClicked: setComponent("microg", true)
                 }
             }
 
+            Label {
+                visible: microgPresent
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryHighlightColor
+                text: qsTr("microG has no icon in the app grid: its settings open from here.")
+            }
+
+            Item { width: 1; height: Theme.paddingLarge }
+
+            TextSwitch {
+                automaticCheck: false
+                checked: microgServices.preconfigured === "true"
+                busy: servicesRequested
+                enabled: !busy && microgState.available === "true"
+                text: qsTr("Preconfigure online services")
+                description: qsTr("Sets microG's defaults for the services below. A setting you change "
+                                  + "in microG itself stays as you set it. Takes effect when Android "
+                                  + "starts again.")
+                onClicked: setServices(!checked, "", false)
+            }
+
+            Repeater {
+                model: [
+                    { "key": "checkin", "text": qsTr("Device registration"),
+                      "description": qsTr("Registers the tablet with Google. Most of the other services need it.") },
+                    { "key": "gcm", "text": qsTr("Cloud messaging"),
+                      "description": qsTr("Push messages for apps that get theirs through Google.") },
+                    { "key": "attestation", "text": qsTr("Device attestation"),
+                      "description": qsTr("Lets apps check the device with Google (SafetyNet, Play Integrity); "
+                                          + "YouTube needs it to play videos. Runs code from Google.") },
+                    { "key": "location", "text": qsTr("Network location"),
+                      "description": qsTr("Finds the location from nearby Wi-Fi networks and cell towers through "
+                                          + "an online service, and addresses through OpenStreetMap.") },
+                    { "key": "vending", "text": qsTr("Play Store services"),
+                      "description": qsTr("License checks, in-app purchases and downloads of app content for "
+                                          + "apps from Google Play.") }
+                ]
+
+                TextSwitch {
+                    automaticCheck: false
+                    leftMargin: Theme.horizontalPageMargin + Theme.itemSizeExtraSmall
+                    visible: microgServices.preconfigured === "true"
+                    checked: microgServices[modelData.key] === "true"
+                    enabled: !servicesRequested
+                    text: modelData.text
+                    description: modelData.description
+                    onClicked: setServices(true, modelData.key, !checked)
+                }
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                visible: servicesError !== ""
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.highlightColor
+                text: servicesError
+            }
+
+            Item { width: 1; height: Theme.paddingLarge }
+
+            SectionHeader {
+                text: qsTr("App stores")
+            }
+
+            IconTextSwitch {
+                automaticCheck: false
+                checked: auroraState.installed === "system"
+                busy: !!requested.aurora || auroraState.state === "working"
+                enabled: auroraState.available === "true" && !busy
+                icon.source: "image://theme/icon-m-cloud-download"
+                text: qsTr("Aurora Store")
+                description: qsTr("Installs apps from Google Play, anonymously or with your Google account. "
+                                  + "Downloads Aurora Store's system build from Aurora's own release, checks "
+                                  + "that Aurora signed it and makes it a system app, so it installs and "
+                                  + "updates apps without asking each time. Takes effect when Android starts "
+                                  + "again. Turned off while Android runs, Aurora Store stays as an ordinary "
+                                  + "app. Caution: an app with this permission can install any app.")
+                onClicked: setComponent("aurora", !checked)
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                visible: text !== ""
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.highlightColor
+                text: componentStatus(auroraState, errors.aurora || "", "Aurora Store")
+            }
+
+            IconTextSwitch {
+                automaticCheck: false
+                checked: fdroidState.state === "on"
+                busy: !!requested.fdroid || fdroidState.state === "working"
+                // Once F-Droid is installed it is the user's app: it goes like any other app.
+                enabled: !busy && fdroidState.installed !== "user"
+                icon.source: "image://theme/icon-m-device-download"
+                text: qsTr("F-Droid")
+                description: qsTr("Installs free and open source apps from F-Droid's catalogue. Downloads "
+                                  + "F-Droid from f-droid.org, checks that F-Droid signed it and installs it "
+                                  + "as an ordinary app; Android asks before each app it installs. Remove it "
+                                  + "in Android's settings like any other app.")
+                onClicked: setComponent("fdroid", !checked)
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                visible: text !== ""
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.highlightColor
+                text: componentStatus(fdroidState, errors.fdroid || "", "F-Droid")
+            }
+
             ButtonLayout {
-                visible: store.restart === "true" && androidState === "running"
+                visible: restartNeeded && androidState === "running"
                 Button {
                     text: qsTr("Restart Android")
-                    onClicked: {
-                        restartRequested = true
-                        stopAndroid()
-                    }
+                    onClicked: restartAndroid()
                 }
             }
 

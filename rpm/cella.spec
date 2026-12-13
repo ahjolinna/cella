@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    12
+Release:    17
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -75,8 +75,9 @@ printf 'veth\nxt_CHECKSUM\n' > %{buildroot}%{_sysconfdir}/modules-load.d/cella.c
 install -d -m 755 %{buildroot}/home/waydroid
 install -d %{buildroot}%{_localstatedir}/lib
 ln -s /home/waydroid %{buildroot}%{_localstatedir}/lib/waydroid
-# The session's user units: the session itself, its start at login, and app launches from Settings.
-for unit in cella-session.service cella-boot.service cella-launch@.service; do
+# The session's user units: the session itself, its start at login, app launches from Settings,
+# and the setup wizard's choices.
+for unit in cella-session.service cella-boot.service cella-launch@.service cella-setup.service; do
     install -D -m 644 sfos/systemd/$unit %{buildroot}%{_prefix}/lib/systemd/user/$unit
 done
 install -d %{buildroot}%{_prefix}/lib/systemd/user/post-user-session.target.wants
@@ -84,6 +85,8 @@ ln -s ../cella-boot.service %{buildroot}%{_prefix}/lib/systemd/user/post-user-se
 install -D -m 644 sfos/pulse/xpolicy-cella.conf %{buildroot}%{_sysconfdir}/pulse/xpolicy.conf.d/cella.conf
 install -D -m 644 sfos/settings/cella.json %{buildroot}%{_datadir}/jolla-settings/entries/cella.json
 install -D -m 644 sfos/settings/pages/cella.qml %{buildroot}%{_datadir}/jolla-settings/pages/cella/cella.qml
+# cella's step in the setup wizard (jolla-startupwizard's one extension page).
+install -D -m 644 sfos/wizard/PageAfterFingerPrint.qml %{buildroot}%{_datadir}/jolla-startupwizard/extensions/PageAfterFingerPrint.qml
 install -D -m 644 %{SOURCE1} %{buildroot}%{_datadir}/%{name}/apps/oneback.apk
 install -D -m 644 %{SOURCE2} %{buildroot}%{_datadir}/licenses/%{name}-oneback/LICENSE
 install -D -m 644 %{SOURCE3} %{buildroot}%{_datadir}/%{name}/apps/keyboard.apk
@@ -128,9 +131,11 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_prefix}/lib/systemd/user/cella-session.service
 %{_prefix}/lib/systemd/user/cella-boot.service
 %{_prefix}/lib/systemd/user/cella-launch@.service
+%{_prefix}/lib/systemd/user/cella-setup.service
 %{_prefix}/lib/systemd/user/post-user-session.target.wants/cella-boot.service
 %{_datadir}/jolla-settings/entries/cella.json
 %{_datadir}/jolla-settings/pages/cella
+%{_datadir}/jolla-startupwizard/extensions/PageAfterFingerPrint.qml
 %config(noreplace) %{_sysconfdir}/gbinder.d/cella.conf
 %config %{_sysconfdir}/modules-load.d/cella.conf
 %dir %{_datadir}/%{name}
@@ -144,6 +149,68 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-17
+- Fewer Android notifications at start, about things that belong to Sailfish OS:
+  - "Charging this device via USB": Android read the host's USB gadget state and offered USB modes
+    it can't set; persist.charging.notify=0 among the boot properties.
+  - LineageOS Trust's "Discover Trust" and its warnings, which judge the guest image: cella sets
+    trust_interface_hinted and trust_warnings at unlock, from the next start.
+  - The guest's DMA-BUF and keyboard layout notices go in build 18.
+- microG's preconfigured location service uses beaconDB, official microG's built-in online
+  service: Wi-Fi and cell location work, and microG no longer posts "Configuration required".
+  An existing defaults file is brought up to date at the next start, with the same services.
+
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-16
+- Android settings opens: Android counted the device as never set up, because cella disables
+  LineageOS's setup wizard, which sets device_provisioned and user_setup_complete when it
+  finishes, and Settings exits at once on such a device ("Device is not provisioned"). cella sets
+  both at unlock; the guest's defaults set them from build 18.
+- Settings > cella > Restart Android works: systemd restarts the session (RestartUnit). The page
+  used to stop Android and start it once the session had gone from the bus, and that start came
+  while systemd still had the old session running, so it did nothing. It also needed the page in
+  the foreground throughout.
+- microG updates from Settings > cella: Check for updates compares the newest release's builds
+  with the system copies, and Download update installs it, checked like the first install. While
+  Android runs, the update waits and goes in place at the next start, before the overlay is
+  mounted (Android has the APKs open).
+
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-15
+- Settings > cella > Android settings opens Android's settings again. WayDroid's launch fronts
+  any task of the app's package, and Settings' FallbackHome, a home task that is never shown,
+  is com.android.settings too: the button opened nothing. cella now opens Settings by its
+  intent action (the guest itself is fixed from build 18).
+- Settings > cella has a microG section with a button for microG's settings, also for a microG
+  installed by hand: like WayDroid's other system apps it has no icon in the app grid.
+- microG, Aurora Store and F-Droid from their projects' own releases, each checked against its
+  project's signing key. microG (Services and Companion) and Aurora Store become privileged system
+  apps, with their native libraries unpacked next to them (Android doesn't do that for a system
+  app; Aurora Store's system build was missing its library, which the next container start
+  unpacks) and allowlists of the permissions they request. A copy installed by hand becomes the system app, with its data; one signed with
+  another key is refused, because Android would remove it. F-Droid installs as an ordinary app.
+  Downloads wait for the network. Turning a system app off needs Android running, so the app
+  stays as an ordinary one with its data.
+- microG's online services can be preconfigured: device registration, cloud messaging, device
+  attestation, network location and Play Store services, written into microG's own defaults file
+  (/system/etc/microg.xml through the overlay). microG gets a power-save exemption for push
+  messages.
+- A cella step in Sailfish OS's setup wizard, with Advanced options for cella, microG (and its
+  online services), Aurora Store and F-Droid; cella-setup.service carries the choices out after
+  the wizard and starts Android once, so the apps show up in the app grid.
+
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-14
+- Android plays video again: it had no video decoder at all. The host's media_codecs.xml, which
+  the container sees in /vendor_extra and WayDroid's codec list reads before the guest's, hid
+  the guest's list and with it the ffmpeg decoders (AOSP's software video decoders are left out
+  unless gralloc is minigbm). The session now points Android at the guest's own ffmpeg list
+  (ro.media.xml_variant.codecs=_ffmpeg_c2) when the guest has it and a host list is in the way.
+
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-13
+- Settings > cella: Android app covers, picture (the default) or live. With picture covers an
+  Android app that is not on screen, a cover in the app switcher or hidden, pauses as on a
+  phone with its screen off, and its cover keeps its last picture. Live covers keep the apps
+  running, as before. The guest's hwcomposer follows it (waydroid.live_covers), from guest
+  build 16; the session sets it at Android's boot and whenever it changes.
+
 * Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-12
 - Android's low-memory killer works from memory pressure (PSI), with the thresholds Jolla's
   Android support uses, instead of WayDroid's free-memory levels: with zram those let background

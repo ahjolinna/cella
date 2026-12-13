@@ -20,6 +20,31 @@ SHELL_PACKAGES = (
     "org.lineageos.jelly",
 )
 
+# LineageOS's setup wizard (one of SHELL_PACKAGES) sets these when it finishes. Without them Android
+# counts the device as not set up: Settings exits at once ("Device is not provisioned"). The
+# guest's defaults set them from build 18; cella sets them on existing data at unlock.
+PROVISIONED_SETTINGS = (
+    ("global", "device_provisioned", "1"),
+    ("secure", "user_setup_complete", "1"),
+)
+
+# LineageOS Trust judges the guest image: its onboarding notice and warnings (SELinux, build keys,
+# security patch) say nothing about the device. Lineage's own settings provider, set at unlock;
+# they apply from the next start (Trust posts at boot).
+LINEAGE_SETTINGS = (
+    ("system", "trust_interface_hinted", "1"),
+    ("secure", "trust_warnings", "0"),
+)
+
+
+def content_value(output):
+    """The value from `content query --projection value`, or None ("No result found.")."""
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("Row:") and "value=" in line:
+            return line.split("value=", 1)[1].strip()
+    return None
+
 # Read by the guest at boot, before any activity starts.
 BOOT_PROPS = (
     "persist.waydroid.multi_windows=true",
@@ -39,6 +64,9 @@ BOOT_PROPS = (
     "ro.lmk.upgrade_pressure=40",
     "ro.lmk.downgrade_pressure=60",
     "ro.lmk.kill_heaviest_task=false",
+    # The USB port is the host's: Android reads the host's USB gadget state, and posted "Charging
+    # this device via USB" at every start and offered USB modes it can't set (UsbDeviceManager).
+    "persist.charging.notify=0",
 )
 
 SAILFISH_RELEASE = "/etc/sailfish-release"
@@ -532,6 +560,19 @@ def valid_package(name):
     return bool(name) and _PACKAGE.fullmatch(name) is not None
 
 
+# Apps opened by an intent action rather than as their package. WayDroid's launchApp fronts any
+# task of the package, and Settings' FallbackHome (a home task, which the composer never shows) is
+# com.android.settings too: "Android settings" opened nothing. Fixed in the guest from build 18.
+LAUNCH_ACTIONS = {
+    "com.android.settings": "android.settings.SETTINGS",
+}
+
+
+def launch_action(package):
+    """The intent action that opens package, or None to launch it as its package."""
+    return LAUNCH_ACTIONS.get(package)
+
+
 def vendor_for_arch(arch, override=None):
     """x86 tests use the mainline vendor image. Phones use Halium 13."""
     if override:
@@ -547,6 +588,7 @@ SETTING_DEFAULTS = {
     "keep_running": IDLE_SECONDS,  # seconds after the last app closes; -1: until stopped
     "start_at_boot": False,
     "notifications": True,
+    "live_covers": False,
 }
 
 
@@ -605,6 +647,43 @@ def forward_notifications_prop(read=None):
     return "true" if read_setting("notifications", read) else "false"
 
 
+# Settings > cella > covers: whether Android apps run on while lipstick shows them as covers or not
+# at all (live covers), or pause until they are on screen again (picture covers). The guest's
+# hwcomposer reads it whenever a window's state changes, so it applies at once. Not a persist.*
+# prop: Android's saved value would outrank the boot props (see forward_notifications_prop).
+LIVE_COVERS_PROP = "waydroid.live_covers"
+
+
+def live_covers_prop(read=None):
+    """LIVE_COVERS_PROP for the user's covers setting."""
+    return "true" if read_setting("live_covers", read) else "false"
+
+
+# Android's codec list. On a hybris host the container also sees the host's /vendor and /odm (as
+# /vendor_extra, /odm_extra), and WayDroid's MediaCodecsXmlParser looks there before the guest's
+# /vendor/etc. The host's media_codecs.xml names its own hardware codecs, which the container
+# can't reach, and hides the guest's, which brings in the ffmpeg decoders. WayDroid leaves AOSP's
+# software video decoders out unless gralloc is minigbm, so Android had no video decoder at all
+# (YouTube: "fmt.noneavailable"). The variant names a file that only the guest has.
+CODECS_XML_VARIANT = "_ffmpeg_c2"
+
+
+def codecs_variant_prop(guest_vendor, host_dirs=("/vendor", "/odm", "/vendor/odm")):
+    """ro.media.xml_variant.codecs for a guest whose codec list a host's hides, else None.
+
+    guest_vendor: where the guest's vendor image is mounted. host_dirs: the host's
+    directories that the container sees (pass none for a MAINLINE container)."""
+    name = "media_codecs" + CODECS_XML_VARIANT + ".xml"
+    if not os.path.isfile(os.path.join(guest_vendor, "etc", name)):
+        return None
+    for host in host_dirs:
+        etc = os.path.join(host, "etc")
+        if (os.path.isfile(os.path.join(etc, "media_codecs.xml"))
+                and not os.path.isfile(os.path.join(etc, name))):
+            return "ro.media.xml_variant.codecs=" + CODECS_XML_VARIANT
+    return None
+
+
 def idle_seconds(keep_running, start_at_boot):
     """How long the session keeps Android after the last app closes; None: until stopped.
 
@@ -641,6 +720,8 @@ def android_info(build_prop):
 # INSTALL_PACKAGES and DELETE_PACKAGES, made a privileged system app (store_manager). Only Aurora's
 # own release, signed with Aurora's key (fingerprint published in its README), is accepted.
 STORE = {
+    "id": "aurora",
+    "kind": "privileged",
     "package": "com.aurora.store",
     "name": "Aurora Store",
     "project": 6922885,  # gitlab.com/AuroraOSS/AuroraStore
@@ -683,6 +764,233 @@ def privapp_permissions_xml(package, permissions):
     lines += ['        <permission name="{}"/>'.format(p) for p in permissions]
     lines += ["    </privapp-permissions>", "</permissions>", ""]
     return "\n".join(lines)
+
+
+# Android apps and services cella installs from their projects' own releases (Settings > cella and
+# the setup wizard; tools.actions.store_manager). "privileged" ones become system apps in the
+# system overlay, "app" ones ordinary apps.
+MICROG = {
+    "id": "microg",
+    "kind": "privileged",
+    "name": "microG",
+    "repo": "microg/GmsCore",  # github.com/microg/GmsCore
+    "cert_sha256": "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165",
+    # Services and Companion. Not the -hw builds (for Huawei devices) nor org.microg.gms (the
+    # build for phones that have Google's services).
+    "apps": (
+        {"package": "com.google.android.gms", "app_dir": "GmsCore",
+         "asset": re.compile(r"com\.google\.android\.gms-([0-9]+)\.apk")},
+        {"package": "com.android.vending", "app_dir": "MicrogCompanion",
+         "asset": re.compile(r"com\.android\.vending-([0-9]+)\.apk")},
+    ),
+    # Push messages need microG's connection kept up while Android dozes.
+    "power_save": ("com.google.android.gms",),
+}
+FDROID = {
+    "id": "fdroid",
+    "kind": "app",
+    "name": "F-Droid",
+    "package": "org.fdroid.fdroid",
+    "url": "https://f-droid.org/F-Droid.apk",
+    "cert_sha256": "43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab",
+}
+COMPONENTS = {c["id"]: c for c in (MICROG, STORE, FDROID)}
+
+
+def component_apps(component):
+    """The packages of a component: [{package, app_dir, permissions (None: all it requests)}]."""
+    if "apps" in component:
+        return [dict(app, permissions=app.get("permissions")) for app in component["apps"]]
+    return [{"package": component["package"], "app_dir": component.get("app_dir"),
+             "permissions": component.get("permissions")}]
+
+
+def github_release(releases, component=MICROG):
+    """(version, [URL per app], [versionCode per app]) from the newest GitHub release that has
+    every app's APK, or None. microG names its APKs <package>-<versionCode>.apk."""
+    prefix = "https://github.com/{}/releases/download/".format(component["repo"])
+    for release in releases if isinstance(releases, list) else []:
+        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+            continue
+        urls, codes = {}, {}
+        for asset in release.get("assets") or []:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get("name") or "")
+            url = str(asset.get("browser_download_url") or "")
+            if not url.startswith(prefix) or url.rsplit("/", 1)[-1] != name:
+                continue
+            for app in component["apps"]:
+                match = app["asset"].fullmatch(name)
+                if match and app["package"] not in urls:
+                    urls[app["package"]] = url
+                    codes[app["package"]] = int(match.group(1)) if match.groups() else None
+        if all(app["package"] in urls for app in component["apps"]):
+            version = str(release.get("tag_name") or "")
+            return (version[1:] if version.startswith("v") else version,
+                    [urls[app["package"]] for app in component["apps"]],
+                    [codes[app["package"]] for app in component["apps"]])
+    return None
+
+
+def update_available(installed_codes, latest_codes):
+    """True if the release has a newer build of any app than the system copies have."""
+    for installed, latest in zip(installed_codes, latest_codes):
+        if latest is not None and (installed is None or latest > installed):
+            return True
+    return False
+
+
+# microG's online services as the wizard and Settings show them, with the microG settings each
+# one stands for. cella writes them into the system's microg.xml, microG's own file of defaults
+# (play-services-base SettingsProvider): a default counts until the setting is changed in microG.
+MICROG_SERVICES = (
+    ("checkin", ("checkin_enable_service",)),
+    ("gcm", ("gcm_enable_mcs_service",)),
+    ("attestation", ("safetynet_enabled", "droidguard_enabled")),
+    ("location", ("location_wifi_mls", "location_cell_mls", "location_geocoder_nominatim")),
+    ("vending", ("vending_licensing", "vending_billing", "vending_asset_delivery",
+                 "vending_split_install", "vending_device_sync")),
+)
+# The owner's choice: all of them on.
+MICROG_SERVICE_DEFAULTS = {name: True for name, _ in MICROG_SERVICES}
+# Wi-Fi and cell location need an online service to look the scans up; without one microG posts
+# "Configuration required" at every start. beaconDB is official microG's built-in one (the owner's
+# choice, 2026-12-13); microG's location settings can change it.
+MICROG_STRINGS = (
+    ("location", "location_online_source", "beacondb"),
+)
+
+
+def microg_xml(services):
+    """microG's defaults file (an Android SharedPreferences file) for the chosen services."""
+    lines = ["<?xml version='1.0' encoding='utf-8' standalone='yes' ?>", "<map>"]
+    for name, keys in MICROG_SERVICES:
+        value = services.get(name, MICROG_SERVICE_DEFAULTS[name])
+        for key in keys:
+            lines.append('    <boolean name="{}" value="{}" />'.format(key, "true" if value else "false"))
+    for name, key, text in MICROG_STRINGS:
+        if services.get(name, MICROG_SERVICE_DEFAULTS[name]):
+            lines.append('    <string name="{}">{}</string>'.format(key, text))
+    lines.append("</map>")
+    return "\n".join(lines) + "\n"
+
+
+def parse_microg_xml(text):
+    """The services a microg.xml turns on ({name: bool}), or None if it is not one."""
+    import xml.etree.ElementTree as ElementTree
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError:
+        return None
+    if root.tag != "map":
+        return None
+    values = {e.get("name"): e.get("value") == "true" for e in root.findall("boolean")}
+    return {name: all(values.get(key, False) for key in keys) for name, keys in MICROG_SERVICES}
+
+
+def power_save_xml(packages):
+    """A sysconfig file that keeps packages out of Android's battery optimisation."""
+    lines = ['<?xml version="1.0" encoding="utf-8"?>',
+             "<!-- Written by cella (Settings > cella). -->",
+             "<config>"]
+    lines += ['    <allow-in-power-save package="{}" />'.format(p) for p in packages]
+    lines += ["</config>", ""]
+    return "\n".join(lines)
+
+
+# Android doesn't unpack a system app's native libraries: they go next to the APK, in
+# lib/<instruction set>. The guest's architecture (waydroid.cfg arch) to (APK ABI, lib dir).
+NATIVE_LIB_DIRS = {
+    "arm64": ("arm64-v8a", "arm64"),
+    "x86_64": ("x86_64", "x86_64"),
+    "arm": ("armeabi-v7a", "arm"),
+    "x86": ("x86", "x86"),
+}
+
+
+def native_libs(names, arch):
+    """(entry, file name) of the APK's native libraries for the guest's architecture."""
+    abi = NATIVE_LIB_DIRS.get(arch, (None,))[0]
+    prefix = "lib/{}/".format(abi)
+    found = []
+    for name in names:
+        if abi and name.startswith(prefix) and name.endswith(".so"):
+            base = name[len(prefix):]
+            if base and "/" not in base and not base.startswith("."):
+                found.append((name, base))
+    return found
+
+
+def user_app_apk(data_dir, package):
+    """The base.apk of an app installed in Android's data (not a system app), or None."""
+    if not data_dir or not valid_package(package):
+        return None
+    found = sorted(glob.glob(os.path.join(data_dir, "app", "*", package + "-*", "base.apk")))
+    found += sorted(glob.glob(os.path.join(data_dir, "app", package + "-*", "base.apk")))
+    return found[0] if found else None
+
+
+def package_version_codes(text):
+    """{package: versionCode} from `cmd package list packages --show-versioncode`."""
+    codes = {}
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].startswith("package:") and parts[1].startswith("versionCode:"):
+            try:
+                codes[parts[0][len("package:"):]] = int(parts[1][len("versionCode:"):])
+            except ValueError:
+                pass
+    return codes
+
+
+# Downloads wait for the network for this long, trying again after these delays (seconds): at
+# the setup wizard's step the network usually comes up a little later.
+NETWORK_WAIT_SECONDS = 2 * 3600
+_RETRY_DELAYS = (15, 30, 60, 120, 300)
+
+
+def download_retry_delay(attempt):
+    return _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
+
+
+# The setup wizard's choices (sfos/wizard), which `cella setup` carries out.
+SETUP_PATH = "/apps/cella/setup/"
+SETUP_DEFAULTS = {
+    "pending": False,
+    "microg": True,
+    "microg_preconfigure": True,
+    "aurora": True,
+    "fdroid": False,
+}
+SETUP_DEFAULTS.update(("microg_" + name, value) for name, value in MICROG_SERVICE_DEFAULTS.items())
+
+
+def read_setup(read=None):
+    if read is None:
+        read = _dconf_read
+    choices = {}
+    for name, default in SETUP_DEFAULTS.items():
+        value = parse_gvariant(read(SETUP_PATH + name))
+        choices[name] = value if isinstance(value, bool) else default
+    return choices
+
+
+def setup_requests(choices):
+    """What the wizard's choices ask of cella's container service, in order.
+
+    [("services", preconfigure, {service: bool})?, ("component", name)...]
+    """
+    if not choices.get("pending"):
+        return []
+    requests = []
+    if choices.get("microg"):
+        requests.append(("services", bool(choices.get("microg_preconfigure")),
+                         {name: bool(choices.get("microg_" + name)) for name, _ in MICROG_SERVICES}))
+    for name in ("microg", "aurora", "fdroid"):
+        if choices.get(name):
+            requests.append(("component", name))
+    return requests
 
 
 def watch_tick(seen, misses, elapsed, alive):

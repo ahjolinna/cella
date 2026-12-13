@@ -75,6 +75,9 @@ def arguments_session(subparser):
                      help="Android package to open once Android is up")
     return ret
 
+def arguments_setup(subparser):
+    return subparser.add_parser("setup", help="carry out the setup wizard's choices (cella-setup.service)")
+
 def arguments_container(subparser):
     ret = subparser.add_parser("container", help="container controller")
     sub = ret.add_subparsers(title="subaction", dest="subaction")
@@ -184,6 +187,7 @@ def arguments():
     arguments_container(sub)
     # cella launch starts this in its own user unit. It is not a user verb either.
     arguments_session(sub)
+    arguments_setup(sub)
 
     if argcomplete:
         argcomplete.autocomplete(parser, always_complete_options="long")

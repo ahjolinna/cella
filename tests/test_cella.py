@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Policy checks that do not need a container."""
 import importlib.util
+import os
 import pathlib
 import re
 import tempfile
@@ -49,6 +50,301 @@ def load_audio_manager():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
+
+
+_HELPERS = _PATH.parent / "helpers"
+_aspec = importlib.util.spec_from_file_location("cella_apk_for_store", _HELPERS / "apk.py")
+apk_module = importlib.util.module_from_spec(_aspec)
+_aspec.loader.exec_module(apk_module)
+_bspec = importlib.util.spec_from_file_location("cella_binxml", pathlib.Path(__file__).parent / "binxml.py")
+binxml = importlib.util.module_from_spec(_bspec)
+_bspec.loader.exec_module(binxml)
+
+
+def load_store_manager(overlay, work, lxc_state="STOPPED"):
+    """actions/store_manager.py on its own, with a stand-in config and container."""
+    import sys
+    tools = types.ModuleType("tools")
+    config = types.ModuleType("tools.config")
+    config.defaults = {"overlay": overlay, "work": work}
+    config.load = lambda args: {"waydroid": {"mount_overlays": "True", "arch": "arm64"}}
+    helpers = types.ModuleType("tools.helpers")
+    helpers.lxc = types.SimpleNamespace(status=lambda args: lxc_state)
+    helpers.apk = apk_module
+    tools.cella, tools.config, tools.helpers = cella, config, helpers
+    names = ("tools", "tools.cella", "tools.config", "tools.helpers", "tools.helpers.apk")
+    saved = {name: sys.modules.get(name) for name in names}
+    sys.modules.update(dict(zip(names, (tools, cella, config, helpers, apk_module))))
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "cella_store_manager", _PATH.parent / "actions" / "store_manager.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+class ComponentTest(unittest.TestCase):
+    """microG, Aurora Store and F-Droid (tools/cella.py, actions/store_manager.py)."""
+
+    def release(self, tag, names, repo="microg/GmsCore", **flags):
+        base = "https://github.com/{}/releases/download/{}/".format(repo, tag)
+        return dict({"tag_name": tag, "assets": [
+            {"name": n, "browser_download_url": base + n} for n in names]}, **flags)
+
+    def test_github_release_picks_the_plain_builds(self):
+        names = ["com.android.vending-84022636-hw.apk", "com.android.vending-84022636.apk",
+                 "com.android.vending-84022636.apk.asc", "com.google.android.gms-252432036-hw.apk",
+                 "com.google.android.gms-252432036.apk", "org.microg.gms-252432036-user.apk"]
+        version, urls, codes = cella.github_release([self.release("v0.3.18.252432", names)])
+        self.assertEqual(version, "0.3.18.252432")
+        self.assertEqual(codes, [252432036, 84022636])
+        self.assertEqual([u.rsplit("/", 1)[-1] for u in urls],
+                         ["com.google.android.gms-252432036.apk", "com.android.vending-84022636.apk"])
+
+    def test_github_release_skips_incomplete_drafts_prereleases_and_other_repos(self):
+        both = ["com.google.android.gms-2.apk", "com.android.vending-2.apk"]
+        older = self.release("v1", ["com.google.android.gms-1.apk", "com.android.vending-1.apk"])
+        self.assertEqual(cella.github_release([self.release("v2", both, prerelease=True), older])[0], "1")
+        self.assertEqual(cella.github_release([self.release("v2", both, draft=True), older])[0], "1")
+        self.assertEqual(cella.github_release([self.release("v2", both[:1]), older])[0], "1")
+        self.assertIsNone(cella.github_release([self.release("v2", both, repo="someone/GmsCore")]))
+        self.assertIsNone(cella.github_release({"message": "API rate limit exceeded"}))
+
+    def test_update_available(self):
+        self.assertTrue(cella.update_available([252432036, 84022636], [252432037, 84022636]))
+        self.assertTrue(cella.update_available([None, 84022636], [252432036, 84022636]))
+        self.assertFalse(cella.update_available([252432036, 84022636], [252432036, 84022636]))
+        self.assertFalse(cella.update_available([252432037, 84022636], [252432036, 84022636]))
+        self.assertFalse(cella.update_available([1], [None]))
+
+    def test_provisioned_settings(self):
+        # What LineageOS's setup wizard sets when it finishes; cella disables that wizard.
+        self.assertIn("org.lineageos.setupwizard", cella.SHELL_PACKAGES)
+        self.assertEqual(dict((k, v) for _, k, v in cella.PROVISIONED_SETTINGS),
+                         {"device_provisioned": "1", "user_setup_complete": "1"})
+
+    def test_quiet_notifications(self):
+        # The host's USB state: no "Charging this device via USB" from Android, Sailfish or not.
+        for sailfish in (True, False):
+            self.assertIn("persist.charging.notify=0", cella.boot_props(sailfish))
+        self.assertEqual({(t, k): v for t, k, v in cella.LINEAGE_SETTINGS},
+                         {("system", "trust_interface_hinted"): "1",
+                          ("secure", "trust_warnings"): "0"})
+        self.assertEqual(cella.content_value("Row: 0 value=1\n"), "1")
+        self.assertEqual(cella.content_value("Row: 0 name=trust_warnings, value=0"), "0")
+        self.assertIsNone(cella.content_value("No result found.\n"))
+
+    def test_microg_xml_round_trip(self):
+        chosen = dict(cella.MICROG_SERVICE_DEFAULTS, attestation=False)
+        text = cella.microg_xml(chosen)
+        self.assertIn('<boolean name="checkin_enable_service" value="true" />', text)
+        self.assertIn('<boolean name="droidguard_enabled" value="false" />', text)
+        self.assertIn('<boolean name="safetynet_enabled" value="false" />', text)
+        self.assertEqual(cella.parse_microg_xml(text), chosen)
+        self.assertIsNone(cella.parse_microg_xml("not xml"))
+        self.assertIsNone(cella.parse_microg_xml("<permissions/>"))
+        # The owner's choice: every service on.
+        self.assertTrue(all(cella.MICROG_SERVICE_DEFAULTS.values()))
+
+    def test_native_libs(self):
+        names = ["lib/arm64-v8a/liba.so", "lib/arm64-v8a/sub/libb.so", "lib/x86/libc.so",
+                 "lib/arm64-v8a/README", "classes.dex", "lib/arm64-v8a/.hidden.so"]
+        self.assertEqual(cella.native_libs(names, "arm64"), [("lib/arm64-v8a/liba.so", "liba.so")])
+        self.assertEqual(cella.native_libs(names, "x86"), [("lib/x86/libc.so", "libc.so")])
+        self.assertEqual(cella.native_libs(names, "mips"), [])
+
+    def test_user_app_apk(self):
+        with tempfile.TemporaryDirectory() as data:
+            app = pathlib.Path(data, "app", "~~abc==", "org.fdroid.fdroid-xyz==")
+            app.mkdir(parents=True)
+            (app / "base.apk").write_bytes(b"")
+            self.assertEqual(cella.user_app_apk(data, "org.fdroid.fdroid"), str(app / "base.apk"))
+            self.assertIsNone(cella.user_app_apk(data, "com.google.android.gms"))
+            self.assertIsNone(cella.user_app_apk(data, "../etc"))
+            self.assertIsNone(cella.user_app_apk(None, "org.fdroid.fdroid"))
+
+    def test_package_version_codes(self):
+        text = ("package:com.google.android.gms versionCode:252432036\n"
+                "package:com.android.vending versionCode:84022636\nnoise\n"
+                "package:bad versionCode:x\n")
+        self.assertEqual(cella.package_version_codes(text),
+                         {"com.google.android.gms": 252432036, "com.android.vending": 84022636})
+
+    def test_setup_choices(self):
+        values = {"/apps/cella/setup/pending": "true", "/apps/cella/setup/fdroid": "true",
+                  "/apps/cella/setup/microg_attestation": "false"}
+        choices = cella.read_setup(lambda key: values.get(key, ""))
+        self.assertEqual(cella.setup_requests(choices), [
+            ("services", True, dict(cella.MICROG_SERVICE_DEFAULTS, attestation=False)),
+            ("component", "microg"), ("component", "aurora"), ("component", "fdroid")])
+        # Not chosen, or no microG: nothing for it.
+        self.assertEqual(cella.setup_requests(cella.read_setup(lambda key: "")), [])
+        choices.update(microg=False, aurora=False)
+        self.assertEqual(cella.setup_requests(choices), [("component", "fdroid")])
+
+    def test_wizard_defaults(self):
+        # The owner's choice: cella, microG (preconfigured) and Aurora Store; F-Droid offered.
+        self.assertTrue(cella.SETUP_DEFAULTS["microg"] and cella.SETUP_DEFAULTS["aurora"])
+        self.assertTrue(cella.SETUP_DEFAULTS["microg_preconfigure"])
+        self.assertFalse(cella.SETUP_DEFAULTS["fdroid"])
+        wizard = (_PATH.parents[1] / "sfos" / "wizard" / "PageAfterFingerPrint.qml").read_text()
+        for name in ("useCella", "microg", "microgPreconfigure", "aurora"):
+            self.assertIn("property bool {}: true".format(name), wizard)
+        self.assertIn("property bool fdroid: false", wizard)
+        for name, _ in cella.MICROG_SERVICES:
+            self.assertIn('"microg_{}"'.format(name), wizard)
+            self.assertIn("property bool {}: true".format(name), wizard)
+
+    def test_retry_delays(self):
+        delays = [cella.download_retry_delay(i) for i in range(8)]
+        self.assertEqual(delays[:5], [15, 30, 60, 120, 300])
+        self.assertEqual(set(delays[5:]), {300})
+
+    def test_components(self):
+        self.assertEqual(set(cella.COMPONENTS), {"microg", "aurora", "fdroid"})
+        apps = cella.component_apps(cella.MICROG)
+        self.assertEqual([a["package"] for a in apps], ["com.google.android.gms", "com.android.vending"])
+        self.assertTrue(all(a["permissions"] is None for a in apps))
+        self.assertEqual(cella.component_apps(cella.STORE)[0]["permissions"], cella.STORE["permissions"])
+        for component in cella.COMPONENTS.values():
+            self.assertRegex(component["cert_sha256"], "^[0-9a-f]{64}$")
+
+    def gms_apk(self, path, code=252432036):
+        binxml.write_apk(path, [
+            ("manifest", {"package": "com.google.android.gms", "versionCode": code, "versionName": "0.3.18"}),
+            ("uses-permission", {"name": "android.permission.INSTALL_LOCATION_PROVIDER"}),
+            ("uses-permission", {"name": "android.permission.INTERNET"}),
+        ], [("lib/arm64-v8a/libcronet.so", b"64", True), ("lib/armeabi-v7a/libcronet.so", b"32", True),
+            ("classes.dex", b"dex", True)])
+
+    def test_system_app_layout(self):
+        with tempfile.TemporaryDirectory() as overlay, tempfile.TemporaryDirectory() as work:
+            store = load_store_manager(overlay, work)
+            download = pathlib.Path(work, "download.apk")
+            self.gms_apk(download)
+            app = cella.component_apps(cella.MICROG)[0]
+            store._install_system_app(app, str(download), "arm64")
+            app_dir = pathlib.Path(overlay, "system", "priv-app", "GmsCore")
+            self.assertEqual(sorted(str(p.relative_to(app_dir)) for p in app_dir.rglob("*") if p.is_file()),
+                             ["GmsCore.apk", "lib/arm64/libcronet.so"])
+            self.assertEqual((app_dir / "lib" / "arm64" / "libcronet.so").read_bytes(), b"64")
+            xml = pathlib.Path(overlay, "system", "etc", "permissions",
+                               "privapp-permissions-com.google.android.gms.xml").read_text()
+            self.assertIn('<permission name="android.permission.INSTALL_LOCATION_PROVIDER"/>', xml)
+            state = store.state(types.SimpleNamespace(), "microg")
+            self.assertEqual((state["state"], state["installed"], state["version"]), ("on", "system", "0.3.18"))
+            self.assertEqual(store.state(types.SimpleNamespace(), "aurora")["state"], "off")
+
+    def test_prepare_overlay_repairs_native_libs(self):
+        with tempfile.TemporaryDirectory() as overlay, tempfile.TemporaryDirectory() as work:
+            store = load_store_manager(overlay, work)
+            app_dir = pathlib.Path(overlay, "system", "priv-app", "GmsCore")
+            app_dir.mkdir(parents=True)
+            self.gms_apk(app_dir / "GmsCore.apk")  # installed by cella 1.6.3-14: no lib dir
+            store.prepare_overlay(None)
+            self.assertEqual((app_dir / "lib" / "arm64" / "libcronet.so").read_bytes(), b"64")
+            (app_dir / "lib" / "arm64" / "libcronet.so").write_bytes(b"kept")
+            store.prepare_overlay(None)  # a lib dir that is there stays as it is
+            self.assertEqual((app_dir / "lib" / "arm64" / "libcronet.so").read_bytes(), b"kept")
+
+    def test_update_check_and_staging(self):
+        with tempfile.TemporaryDirectory() as overlay, tempfile.TemporaryDirectory() as work:
+            store = load_store_manager(overlay, work, lxc_state="RUNNING")
+            old = pathlib.Path(work, "old.apk")
+            self.gms_apk(old, code=100)
+            store._install_system_app(cella.component_apps(cella.MICROG)[0], str(old), "arm64")
+            store._release_urls = lambda component: ("0.3.19", ["u1", "u2"], [200, None])
+            store._check(None, "microg")
+            state = store.state(types.SimpleNamespace(), "microg")
+            self.assertEqual((state["checkable"], state["latest"], state["update"]),
+                             ("true", "0.3.19", "true"))
+            # While Android runs the download waits; the next start puts it in place.
+            new = pathlib.Path(work, "new.apk")
+            self.gms_apk(new, code=200)
+            staged = pathlib.Path(store._staged_dir(cella.MICROG))
+            staged.mkdir(parents=True)
+            (staged / "GmsCore.apk").write_bytes(new.read_bytes())
+            state = store.state(types.SimpleNamespace(), "microg")
+            self.assertEqual((state["staged"], state["update"]), ("true", "false"))
+            system = pathlib.Path(overlay, "system", "priv-app", "GmsCore", "GmsCore.apk")
+            self.assertEqual(store._apk_info(str(system))["versionCode"], 100)
+            store.prepare_overlay(None)
+            self.assertFalse(staged.exists())
+            self.assertEqual(store._apk_info(str(system))["versionCode"], 200)
+            # Companion's staged copy was absent: it stays as it was (nothing there to begin with).
+            self.assertFalse(pathlib.Path(overlay, "system", "priv-app", "MicrogCompanion").exists())
+
+    def test_microg_services_file(self):
+        with tempfile.TemporaryDirectory() as overlay, tempfile.TemporaryDirectory() as work:
+            store = load_store_manager(overlay, work)
+            self.assertEqual(store.microg_services()["preconfigured"], "false")
+            store.set_microg_services(None, True, dict(cella.MICROG_SERVICE_DEFAULTS, location=False))
+            services = store.microg_services()
+            self.assertEqual((services["preconfigured"], services["location"], services["gcm"]),
+                             ("true", "false", "true"))
+            store.set_microg_services(None, False, {})
+            self.assertFalse(pathlib.Path(overlay, "system", "etc", "microg.xml").exists())
+
+    def test_microg_location_source(self):
+        # Wi-Fi/cell location needs an online service: the owner chose beaconDB.
+        source = '<string name="location_online_source">beacondb</string>'
+        self.assertIn(source, cella.microg_xml(cella.MICROG_SERVICE_DEFAULTS))
+        self.assertNotIn(source, cella.microg_xml(dict(cella.MICROG_SERVICE_DEFAULTS,
+                                                       location=False)))
+        with tempfile.TemporaryDirectory() as overlay, tempfile.TemporaryDirectory() as work:
+            store = load_store_manager(overlay, work)
+            # A file from 1.6.3-16: the same services, no source. The next start adds it.
+            path = pathlib.Path(overlay, "system", "etc", "microg.xml")
+            path.parent.mkdir(parents=True)
+            old = cella.microg_xml(dict(cella.MICROG_SERVICE_DEFAULTS, gcm=False))
+            path.write_text(old.replace("    " + source + "\n", ""))
+            store.prepare_overlay(None)
+            self.assertEqual(path.read_text(),
+                             cella.microg_xml(dict(cella.MICROG_SERVICE_DEFAULTS, gcm=False)))
+            path.write_text("<permissions/>")  # not microG's defaults: left alone
+            store.prepare_overlay(None)
+            self.assertEqual(path.read_text(), "<permissions/>")
+
+    def test_unlock_drops_only_older_updates(self):
+        with tempfile.TemporaryDirectory() as overlay, tempfile.TemporaryDirectory() as work:
+            store = load_store_manager(overlay, work)
+            download = pathlib.Path(work, "download.apk")
+            self.gms_apk(download, code=200)
+            store._install_system_app(cella.component_apps(cella.MICROG)[0], str(download), "arm64")
+            pathlib.Path(store._state_dir()).mkdir(parents=True)
+            pathlib.Path(store._revert_flag(cella.MICROG)).write_text("")
+            calls = []
+
+            def run(argv, capture=False):
+                calls.append(argv)
+                out = b"package:com.google.android.gms versionCode:%d\n" % active
+                return types.SimpleNamespace(returncode=0, stdout=out, stderr=b"")
+
+            active = 300  # the user's own update is newer: it stays
+            store.after_unlock(types.SimpleNamespace(), run)
+            self.assertNotIn(["/system/bin/pm", "uninstall-system-updates", "com.google.android.gms"], calls)
+            self.assertFalse(os.path.exists(store._revert_flag(cella.MICROG)))
+            pathlib.Path(store._revert_flag(cella.MICROG)).write_text("")
+            calls.clear()
+            active = 200
+            store.after_unlock(types.SimpleNamespace(), run)
+            self.assertIn(["/system/bin/pm", "uninstall-system-updates", "com.google.android.gms"], calls)
+
+    def test_turning_off_needs_android(self):
+        with tempfile.TemporaryDirectory() as overlay, tempfile.TemporaryDirectory() as work:
+            store = load_store_manager(overlay, work)
+            download = pathlib.Path(work, "download.apk")
+            self.gms_apk(download)
+            store._install_system_app(cella.component_apps(cella.MICROG)[0], str(download), "arm64")
+            with self.assertRaises(RuntimeError):
+                store._disable(types.SimpleNamespace(), cella.MICROG)
+            self.assertTrue(pathlib.Path(overlay, "system", "priv-app", "GmsCore", "GmsCore.apk").exists())
 
 
 class PolicyTest(unittest.TestCase):
@@ -280,6 +576,12 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(cella.with_service("a/.A", s), "a/.A:" + s)
         self.assertEqual(cella.with_service("a/.A:" + s, s), "a/.A:" + s)
 
+    def test_launch_action(self):
+        # Android's Settings opens by its action: its package has FallbackHome's task too.
+        self.assertEqual(cella.launch_action("com.android.settings"), "android.settings.SETTINGS")
+        self.assertIsNone(cella.launch_action("com.google.android.gms"))
+        self.assertIsNone(cella.launch_action("dev.local.oneback"))
+
     def test_desktop_entry_keys(self):
         self.assertEqual(cella.desktop_entry_keys("org.example.app", sailfish=False), [])
         keys = cella.desktop_entry_keys("org.example.app", sailfish=True)
@@ -336,6 +638,42 @@ class PolicyTest(unittest.TestCase):
     def test_forward_notifications_prop(self):
         self.assertEqual(cella.forward_notifications_prop(lambda key: ""), "true")
         self.assertEqual(cella.forward_notifications_prop(lambda key: "false"), "false")
+
+    def test_live_covers_prop(self):
+        # Picture covers unless the user chose live ones.
+        self.assertEqual(cella.live_covers_prop(lambda key: ""), "false")
+        self.assertEqual(cella.live_covers_prop(lambda key: "true"), "true")
+        self.assertEqual(cella.live_covers_prop(lambda key: "'live'"), "false")
+        keys = []
+        cella.live_covers_prop(lambda key: keys.append(key) or "")
+        self.assertEqual(keys, ["/apps/cella/live_covers"])
+        # Not persist.*: Android's saved value would outrank the boot prop.
+        self.assertFalse(cella.LIVE_COVERS_PROP.startswith("persist."))
+        key = cella.SETTINGS_PATH + "live_covers"
+        self.assertTrue(cella.dconf_change_covers(key, "/apps/cella/", ["live_covers"]))
+        self.assertTrue(cella.dconf_change_covers(key, "/apps/cella/live_covers", [""]))
+        self.assertFalse(cella.dconf_change_covers(key, "/apps/cella/", ["notifications"]))
+
+    def test_codecs_variant_prop(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            guest, host, other = root / "guest", root / "host", root / "other"
+            for p in (guest / "etc", host / "etc", other / "etc"):
+                p.mkdir(parents=True)
+            name = "media_codecs" + cella.CODECS_XML_VARIANT + ".xml"
+            want = "ro.media.xml_variant.codecs=" + cella.CODECS_XML_VARIANT
+            # A guest without the ffmpeg list keeps the default names.
+            (host / "etc" / "media_codecs.xml").write_text("<MediaCodecs/>")
+            self.assertIsNone(cella.codecs_variant_prop(str(guest), (str(host),)))
+            (guest / "etc" / name).write_text("<MediaCodecs/>")
+            # The host's list would hide the guest's.
+            self.assertEqual(cella.codecs_variant_prop(str(guest), (str(other), str(host))), want)
+            # No host list in the container's search path (MAINLINE, or none on the host).
+            self.assertIsNone(cella.codecs_variant_prop(str(guest), ()))
+            self.assertIsNone(cella.codecs_variant_prop(str(guest), (str(other),)))
+            # A host that has the variant file itself would win again: leave it be.
+            (host / "etc" / name).write_text("<MediaCodecs/>")
+            self.assertIsNone(cella.codecs_variant_prop(str(guest), (str(host),)))
 
     def test_idle_seconds(self):
         self.assertEqual(cella.idle_seconds(120, False), 120)

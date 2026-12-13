@@ -194,6 +194,8 @@ def start(args, unlocked_cb=None, background=True):
     session["background_start"] = "true" if background else "false"
     # Android's WayDroidService forwards notifications only when this is set at its boot.
     session["forward_notifications"] = tools.cella.forward_notifications_prop()
+    # Live or picture covers, at Android's boot; user_manager follows changes.
+    session["live_covers"] = tools.cella.live_covers_prop()
 
     mainloop = GLib.MainLoop()
 

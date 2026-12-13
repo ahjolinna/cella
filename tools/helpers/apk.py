@@ -384,10 +384,55 @@ def parse_manifest(data):
     raise ApkError("no <manifest> element")
 
 
-def manifest(path):
+_ATTR_NAME = 0x01010003
+_PERMISSION_ELEMENTS = ("uses-permission", "uses-permission-sdk-23")
+
+
+def parse_requested_permissions(data):
+    """The permission names a binary AndroidManifest.xml requests, in manifest order."""
+    if len(data) < 8 or struct.unpack_from("<H", data, 0)[0] != _RES_XML_TYPE:
+        raise ApkError("not a binary XML manifest")
+    strings, resource_ids, found = [], [], []
+    pos = struct.unpack_from("<H", data, 2)[0]
+    while pos + 8 <= len(data):
+        chunk_type, header_size, size = struct.unpack_from("<HHI", data, pos)
+        if size < 8:
+            break
+        if chunk_type == _RES_STRING_POOL_TYPE:
+            strings = _string_pool(data, pos)
+        elif chunk_type == _RES_XML_RESOURCE_MAP_TYPE:
+            resource_ids = list(struct.unpack_from("<{}I".format((size - header_size) // 4),
+                                                   data, pos + header_size))
+        elif chunk_type == _RES_XML_START_ELEMENT_TYPE:
+            ext = pos + header_size
+            name = struct.unpack_from("<I", data, ext + 4)[0]
+            if name < len(strings) and strings[name] in _PERMISSION_ELEMENTS:
+                attr_start, attr_size, attr_count = struct.unpack_from("<HHH", data, ext + 8)
+                for i in range(attr_count):
+                    at = ext + attr_start + i * attr_size
+                    attr_name, raw, _, _, value_type, value = struct.unpack_from("<IIHBBI", data, at + 4)
+                    res = resource_ids[attr_name] if attr_name < len(resource_ids) else 0
+                    if res != _ATTR_NAME:
+                        continue
+                    text = strings[raw] if raw != 0xffffffff and raw < len(strings) else (
+                        strings[value] if value_type == _TYPE_STRING and value < len(strings) else None)
+                    if text and text not in found:
+                        found.append(text)
+        pos += size
+    return found
+
+
+def _manifest_data(path):
     try:
         with zipfile.ZipFile(path) as z:
-            data = z.read("AndroidManifest.xml")
+            return z.read("AndroidManifest.xml")
     except (OSError, KeyError, zipfile.BadZipFile) as err:
         raise ApkError("cannot read the manifest: {}".format(err))
-    return parse_manifest(data)
+
+
+def manifest(path):
+    return parse_manifest(_manifest_data(path))
+
+
+def requested_permissions(path):
+    return parse_requested_permissions(_manifest_data(path))

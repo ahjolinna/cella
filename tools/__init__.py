@@ -75,6 +75,8 @@ def main():
             actions.app_manager.host_session(args)
         elif args.action == "stop":
             actions.session_manager.stop(args)
+        elif args.action == "setup":
+            actions.setup_manager.setup(args)
         elif args.action == "container":
             actionNeedRoot(args.action)
             if args.subaction == "start":

@@ -6,7 +6,8 @@ After=lipstick.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c '[ "$$(dconf read /apps/cella/start_at_boot)" = true ] || exit 0; exec systemctl --user start --no-block cella-session.service'
+# A setup the wizard asked for and that has not finished yet (cella-setup.service) goes on first.
+ExecStart=/bin/sh -c 'if [ "$$(dconf read /apps/cella/setup/pending)" = true ]; then systemctl --user start --no-block cella-setup.service; fi; [ "$$(dconf read /apps/cella/start_at_boot)" = true ] || exit 0; exec systemctl --user start --no-block cella-session.service'
 
 [Install]
 WantedBy=post-user-session.target

@@ -212,7 +212,11 @@ def _launcher(args):
         # user's choice. It applies at Android's next boot.
         platformService.setprop("persist.waydroid.forward_notifications",
                                 tools.cella.forward_notifications_prop())
-        platformService.launchApp(args.PACKAGE)
+        action = tools.cella.launch_action(args.PACKAGE)
+        if action:
+            platformService.launchIntent(action, "")
+        else:
+            platformService.launchApp(args.PACKAGE)
         platformService.settingsPutString(2, "policy_control", "immersive.full=*")
         tools.actions.session_manager.request_foreground(args.PACKAGE)
     return justLaunch

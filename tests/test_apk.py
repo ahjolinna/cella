@@ -113,5 +113,40 @@ class RealApkTest(unittest.TestCase):
                     apk.verified_certificates(bad)
 
 
+_BINXML = pathlib.Path(__file__).resolve().parent / "binxml.py"
+_bspec = importlib.util.spec_from_file_location("cella_binxml", _BINXML)
+binxml = importlib.util.module_from_spec(_bspec)
+_bspec.loader.exec_module(binxml)
+
+
+class ManifestTest(unittest.TestCase):
+    ELEMENTS = [
+        ("manifest", {"package": "org.example.app", "versionCode": 42, "versionName": "4.2"}),
+        ("uses-permission", {"name": "android.permission.INTERNET"}),
+        ("uses-permission-sdk-23", {"name": "android.permission.CAMERA"}),
+        ("uses-permission", {"name": "android.permission.INTERNET"}),
+        ("permission", {"name": "org.example.app.OWN"}),
+        ("application", {"name": "org.example.app.App"}),
+    ]
+
+    def test_manifest(self):
+        info = apk.parse_manifest(binxml.manifest(self.ELEMENTS))
+        self.assertEqual(info, {"package": "org.example.app", "versionCode": 42, "versionName": "4.2"})
+
+    def test_requested_permissions(self):
+        # Requests only, each once, in manifest order: not the permissions the app defines.
+        self.assertEqual(apk.parse_requested_permissions(binxml.manifest(self.ELEMENTS)),
+                         ["android.permission.INTERNET", "android.permission.CAMERA"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "app.apk")
+            binxml.write_apk(path, self.ELEMENTS)
+            self.assertEqual(apk.requested_permissions(path),
+                             ["android.permission.INTERNET", "android.permission.CAMERA"])
+
+    def test_not_a_manifest(self):
+        with self.assertRaises(apk.ApkError):
+            apk.parse_requested_permissions(b"<manifest/>")
+
+
 if __name__ == "__main__":
     unittest.main()

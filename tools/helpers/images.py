@@ -161,6 +161,15 @@ def make_prop(args, cfg, full_props_path):
     # Settings > cella > notifications (tools.cella.forward_notifications_prop).
     if cfg.get("forward_notifications") in ("true", "false"):
         props.append("persist.waydroid.forward_notifications=" + cfg["forward_notifications"])
+    # Settings > cella > covers (tools.cella.live_covers_prop).
+    if cfg.get("live_covers") in ("true", "false"):
+        props.append(tools.cella.LIVE_COVERS_PROP + "=" + cfg["live_covers"])
+    # The guest's codec list, not the host's (tools.cella.codecs_variant_prop).
+    mainline = tools.config.load(args)["waydroid"]["vendor_type"] == "MAINLINE"
+    codecs = tools.cella.codecs_variant_prop(tools.config.defaults["rootfs"] + "/vendor",
+                                             () if mainline else ("/vendor", "/odm", "/vendor/odm"))
+    if codecs:
+        props.append(codecs)
 
     with open(full_props_path, "w") as f:
         for prop in props:

@@ -197,12 +197,39 @@ def start(args, session, unlocked_cb=None):
         logging.info("Android's rotation follows the orientation lock: %s", lock)
 
     def dconfChanged(prefix, paths, tag):
-        if not unlocked[0] or not tools.cella.dconf_change_covers(
-                tools.cella.ORIENTATION_LOCK_KEY, str(prefix), [str(p) for p in paths]):
+        prefix, paths = str(prefix), [str(p) for p in paths]
+        rotation = unlocked[0] and tools.cella.dconf_change_covers(
+            tools.cella.ORIENTATION_LOCK_KEY, prefix, paths)
+        covers = tools.cella.dconf_change_covers(
+            tools.cella.SETTINGS_PATH + "live_covers", prefix, paths)
+        if not rotation and not covers:
             return
-        platformService = IPlatform.get_service(args)
-        if platformService:
-            apply_rotation(platformService)
+        # Android frozen after its last app (keep_running) would block this, the session's main
+        # loop, on its first binder call: thaw it for the change, as `waydroid prop set` does.
+        frozen = False
+        try:
+            container = tools.helpers.ipc.DBusContainerService()
+            frozen = container.GetSession().get("state") == "FROZEN"
+            if frozen:
+                container.Unfreeze()
+        except dbus.DBusException as err:
+            logging.info("Android's state is unknown, not applying the change: %s", err)
+            return
+        try:
+            platformService = IPlatform.get_service(args)
+            if not platformService:
+                return
+            if rotation:
+                apply_rotation(platformService)
+            if covers:
+                # The hwcomposer reads it at the next window state change.
+                value = tools.cella.live_covers_prop()
+                platformService.setprop(tools.cella.LIVE_COVERS_PROP, value)
+                logging.info("Android app covers: %s", "live" if value == "true" else "pictures")
+        finally:
+            if frozen:
+                with suppress(dbus.DBusException):
+                    container.Freeze()
 
     def service_thread():
         while not stopping:

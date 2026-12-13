@@ -1,0 +1,13 @@
+# Copyright 2026 cella contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The setup wizard's choices (microG, Aurora Store, F-Droid): the wizard's cella page starts this,
+# and cella-boot.service at each login until it is done. Downloads wait for the network.
+[Unit]
+Description=Set up Android apps as chosen in the setup wizard
+After=lipstick.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/cella setup
+TimeoutStartSec=infinity

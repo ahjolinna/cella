@@ -172,6 +172,61 @@ class DbusContainerManager(dbus.service.Object):
         tools.actions.store_manager.set_enabled(self.args, bool(enabled))
 
     @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='a{sa{ss}}')
+    def GetComponents(self):
+        """microG, Aurora Store and F-Droid as Settings shows them (store_manager.state)."""
+        return {name: tools.actions.store_manager.state(self.args, name)
+                for name in tools.cella.COMPONENTS}
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='s', out_signature='a{ss}')
+    def GetComponent(self, name):
+        if name not in tools.cella.COMPONENTS:
+            raise ValueError("unknown component")
+        return tools.actions.store_manager.state(self.args, str(name))
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='sb', out_signature='',
+                         sender_keyword="sender", connection_keyword="conn")
+    def SetComponent(self, name, enabled, sender, conn):
+        """Install a component from its own release, or turn it off. Device owner only."""
+        if not _caller_is_owner(conn, sender):
+            raise RuntimeError("Only the device owner can change this")
+        if name not in tools.cella.COMPONENTS:
+            raise ValueError("unknown component")
+        tools.actions.store_manager.set_enabled(self.args, bool(enabled), str(name))
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='s', out_signature='',
+                         sender_keyword="sender", connection_keyword="conn")
+    def CheckComponentUpdate(self, name, sender, conn):
+        """Look for a newer release of a system app cella installed (GetComponent's latest and
+        update); SetComponent(name, True) then downloads it. Device owner only."""
+        if not _caller_is_owner(conn, sender):
+            raise RuntimeError("Only the device owner can change this")
+        if name not in tools.cella.COMPONENTS:
+            raise ValueError("unknown component")
+        tools.actions.store_manager.check_update(self.args, str(name))
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='a{ss}')
+    def GetMicrogServices(self):
+        return tools.actions.store_manager.microg_services()
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='bas', out_signature='',
+                         sender_keyword="sender", connection_keyword="conn")
+    def SetMicrogServices(self, preconfigure, enabled, sender, conn):
+        """microG's defaults: the services in enabled on, the others off; none at all without
+        preconfigure. Device owner only."""
+        if not _caller_is_owner(conn, sender):
+            raise RuntimeError("Only the device owner can change this")
+        enabled = {str(name) for name in enabled}
+        tools.actions.store_manager.set_microg_services(
+            self.args, bool(preconfigure),
+            {name: name in enabled for name in tools.cella.MICROG_SERVICE_DEFAULTS})
+
+    @helpers.logging.log_exceptions
     @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='')
     def HideLineageShell(self):
         """Disable the launcher, setup wizard, and browser. Missing packages are ignored."""
@@ -204,6 +259,19 @@ class DbusContainerManager(dbus.service.Object):
     _bundled_thread = None
 
     @helpers.logging.log_exceptions
+    def _quiet_notifications(self, run):
+        """Turn off LineageOS Trust's notifications (tools.cella.LINEAGE_SETTINGS)."""
+        for table, name, value in tools.cella.LINEAGE_SETTINGS:
+            uri = "content://lineagesettings/" + table
+            current = run(["/system/bin/content", "query", "--uri", uri, "--projection", "value",
+                           "--where", "name='{}'".format(name)], capture=True)
+            if current is None or current.returncode != 0:
+                return
+            if tools.cella.content_value(current.stdout.decode(errors="replace")) != value:
+                run(["/system/bin/content", "insert", "--uri", uri,
+                     "--bind", "name:s:" + name, "--bind", "value:s:" + value])
+                logging.info("Android notifications: lineage %s %s = %s", table, name, value)
+
     def _install_bundled_apps(self):
         """pm install returns when the install is done; then the services go on."""
         def run(argv, capture=False):
@@ -213,6 +281,17 @@ class DbusContainerManager(dbus.service.Object):
                 err = result.stderr.decode(errors="replace").strip()
                 logging.info("%s: %s", " ".join(argv[:3]), err)
             return result
+
+        # What LineageOS's setup wizard would set when it finishes; cella disables that wizard.
+        for namespace, key, value in tools.cella.PROVISIONED_SETTINGS:
+            current = run(["/system/bin/settings", "get", namespace, key], capture=True)
+            if current is None:
+                logging.info("Container is not running, bundled apps stay as they are")
+                return
+            if current.stdout.decode(errors="replace").strip() != value:
+                run(["/system/bin/settings", "put", namespace, key, value])
+                logging.info("Android counts as set up: %s %s = %s", namespace, key, value)
+        self._quiet_notifications(run)
 
         tmp_dir = os.path.join(self.args.session["waydroid_data"], "waydroid_tmp")
         for package, apk in tools.cella.BUNDLED_APPS.items():
@@ -438,9 +517,10 @@ def do_start(args, session):
 
     # Mount rootfs
     cfg = tools.config.load(args)
+    tools.actions.store_manager.prepare_overlay(args)
     helpers.images.mount_rootfs(args, cfg["waydroid"]["images_path"], session)
     save_android_info(tools.config.defaults["rootfs"])
-    tools.actions.store_manager.container_started()
+    tools.actions.store_manager.container_started(session)
 
     helpers.protocol.set_aidl_version(args)
 
