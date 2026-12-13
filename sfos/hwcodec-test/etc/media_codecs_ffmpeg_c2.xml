@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- cella test (2026-12-13): the host's Qualcomm codecs (hardware, from /vendor_extra/etc) first,
+     then the guest's FFmpeg ones, without FFmpeg's AV1 decoder. FFmpeg's decoders for what the
+     hardware decodes rank 512, after the hardware's 256 (they came first at 0). -->
+<MediaCodecs>
+    <Include href="media_codecs_c2.xml" />
+
+    <Decoders>
+        <!-- audio codecs -->
+        <MediaCodec name="c2.ffmpeg.aac.decoder"    type="audio/mp4a-latm">
+            <Alias name="OMX.ffmpeg.aac.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.ac3.decoder"    type="audio/ac3" >
+            <Alias name="OMX.ffmpeg.ac3.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.alac.decoder"   type="audio/alac" >
+            <Alias name="OMX.ffmpeg.alac.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.ape.decoder"    type="audio/x-ape" >
+            <Alias name="OMX.ffmpeg.ape.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.atrial.decoder" type="audio/ffmpeg" >
+            <Alias name="OMX.ffmpeg.atrial.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.dts.decoder" type="audio/vnd.dts">
+            <Alias name="OMX.ffmpeg.dts.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.flac.decoder"   type="audio/flac" >
+            <Alias name="OMX.ffmpeg.flac.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.mp2.decoder"    type="audio/mpeg-L2">
+            <Alias name="OMX.ffmpeg.mp2.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.mp3.decoder"    type="audio/mpeg" >
+            <Alias name="OMX.ffmpeg.mp3.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.ra.decoder"     type="audio/vnd.rn-realaudio" >
+            <Alias name="OMX.ffmpeg.ra.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.vorbis.decoder" type="audio/vorbis" >
+            <Alias name="OMX.ffmpeg.vorbisac3.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.wma.decoder"    type="audio/x-ms-wma" >
+            <Alias name="OMX.ffmpeg.wma.decoder" />
+            <Limit name="channel-count" max="8" />
+            <Limit name="sample-rate" ranges="8000-192000" />
+        </MediaCodec>
+
+        <!-- video codecs -->
+        <MediaCodec name="c2.ffmpeg.divx.decoder"   type="video/divx">
+            <Alias name="OMX.ffmpeg.divx.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.flv1.decoder"   type="video/x-flv">
+            <Alias name="OMX.ffmpeg.flv1.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <!-- cella: no AV1. FFmpeg's own AV1 decoder only drives hardware (VA-API), and libdav1d
+             is off in the arm64 build, so on ARM it decodes nothing. Listed, it was taken for a
+             hardware decoder: YouTube chose AV1 and its player sat stuck about ten seconds
+             before falling back to VP9. -->
+        <MediaCodec name="c2.ffmpeg.h263.decoder"   type="video/3gpp">
+            <Alias name="OMX.ffmpeg.h263.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.h264.decoder"   type="video/avc" rank="512">
+            <Alias name="OMX.ffmpeg.h264.decoder" />
+            <Limit name="size" min="2x2" max="4096x4096" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="blocks-per-second" range="24-2073600" />
+            <Limit name="bitrate" range="1-120000000" />
+            <Limit name="frame-rate" range="1-480" />
+            <Limit name="performance-point-3840x2160" value="30" />
+            <Limit name="measured-frame-rate-320x240" range="257-266" />
+            <Limit name="measured-frame-rate-720x480" range="262-264" />
+            <Limit name="measured-frame-rate-1280x720" range="227-251" />
+            <Limit name="measured-frame-rate-1920x1080" range="235-247" />
+            <Limit name="measured-frame-rate-3840x2160" range="90-120" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.hevc.decoder"   type="video/hevc" rank="512">
+            <Alias name="OMX.ffmpeg.hevc.decoder" />
+            <Limit name="size" min="2x2" max="4096x4096" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="blocks-per-second" range="24-2073600" />
+            <Limit name="bitrate" range="1-120000000" />
+            <Limit name="frame-rate" range="1-480" />
+            <Limit name="performance-point-3840x2160" value="30" />
+            <Limit name="measured-frame-rate-320x240" range="257-400" />
+            <Limit name="measured-frame-rate-352x288" range="252-400" />
+            <Limit name="measured-frame-rate-720x480" range="262-264" />
+            <Limit name="measured-frame-rate-1280x720" range="227-251" />
+            <Limit name="measured-frame-rate-1920x1080" range="235-247" />
+            <Limit name="measured-frame-rate-3840x2160" range="90-120" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.mpeg2.decoder"  type="video/mpeg2">
+            <Alias name="OMX.ffmpeg.mpeg2.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.mpeg4.decoder"  type="video/mp4v-es">
+            <Alias name="OMX.ffmpeg.mpeg4.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.rv.decoder"     type="video/vnd.rn-realvideo">
+            <Alias name="OMX.ffmpeg.rv.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.vc1.decoder"    type="video/vc1">
+            <Alias name="OMX.ffmpeg.vc1.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.vp8.decoder"    type="video/x-vnd.on2.vp8" rank="512">
+            <Alias name="OMX.ffmpeg.vp8.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.vp9.decoder"    type="video/x-vnd.on2.vp9" rank="512">
+            <Alias name="OMX.ffmpeg.vp9.decoder" />
+            <Limit name="size" min="2x2" max="3840x3840" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="blocks-per-second" min="24" max="2073600" />
+            <Limit name="bitrate" range="1-120000000" />
+            <Limit name="frame-rate" range="1-480" />
+            <Limit name="performance-point-3840x2160" value="30" />
+            <Limit name="measured-frame-rate-320x180" range="300-400" />
+            <Limit name="measured-frame-rate-640x360" range="237-258" />
+            <Limit name="measured-frame-rate-1280x720" range="237-258" />
+            <Limit name="measured-frame-rate-1920x1080" range="100-120" />
+            <Limit name="measured-frame-rate-3840x2160" range="30-90" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.vtrial.decoder" type="video/ffmpeg">
+            <Alias name="OMX.ffmpeg.vtrial.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+        <MediaCodec name="c2.ffmpeg.wmv.decoder"    type="video/x-ms-wmv">
+            <Alias name="OMX.ffmpeg.wmv.decoder" />
+            <Limit name="size" min="2x2" max="2048x2048" />
+            <Limit name="alignment" value="2x2" />
+            <Feature name="adaptive-playback" />
+            <Feature name="low-latency" />
+        </MediaCodec>
+    </Decoders>
+</MediaCodecs>

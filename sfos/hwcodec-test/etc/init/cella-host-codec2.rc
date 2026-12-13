@@ -1,0 +1,7 @@
+# cella test: the host's Qualcomm Codec2 service (hardware video codecs), from the host's vendor
+service cella-host-codec2 /vendor_extra/bin/hw/vendor.qti.media.c2@1.0-service
+    class hal
+    user mediacodec
+    group mediadrm camera drmrpc system
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh
