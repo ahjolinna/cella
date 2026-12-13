@@ -1,56 +1,98 @@
 # cella on Sailfish OS: handover
 
-Written 2026-12-12, for cella 1.6.3-7 on the Galaxy Tab S6 Lite 2022 port (gta4xlve, Sailfish OS 5.3.0.25,
-hybris on an Android 17 vendor).
+Written 2026-12-12 for cella 1.6.3-7; §1, §4's patch table, §5, §6 and §7 brought up to date 2026-12-13
+~17:15 (cella 1.6.3-18, guest build 17). For the Galaxy Tab S6 Lite 2022 port (gta4xlve, Sailfish OS
+5.3.0.25, hybris on an Android 17 vendor).
 
 - `README.md` says what cella does for its users.
 - This file is for whoever works on it next: state, layout, how to build, deploy and debug, the traps,
   and what is still open.
 - The findings in the order they were made, with causes and the searches done before each fix, are in
   the port's notes: `~/Projects/sailfishos-gta4xlve/notes/research.md`, section "cella … on gta4xlve",
-  items 1–33.
+  items 1–36. Most of 2026-12-13's findings are written up only here (§5, §7).
 - The port itself has `~/Projects/sailfishos-gta4xlve/HANDOVER.md`.
+- The host's codec packages (ffmpeg with every decoder, x264/x265/dav1d, gst-plugins-ugly) are a separate
+  project: `~/Projects/SFOS/sfos-codecs/HANDOVER.md`.
+- **Where to start next time:** `~/Projects/SFOS/NEXT-SESSION.md`.
 
 ## 1. State
 
-**On the tablet (2026-12-12):**
+**On the tablet (checked 2026-12-13 17:10):**
 
-- cella 1.6.3-7 + cella-oneback (RPMs; `rpm -V` clean; the installed `tools/` match this tree).
-- The Android 17 guest images are from build 11:
-  - system 3f2b1684dfb839d7…, vendor 7ba4c765a6d2c446…
-  - in `/home/waydroid/cella-images`, which `/etc/waydroid-extra/images` links to; copied by hand, not
-    packaged
-- The A13 images and data are kept for going back: `/home/waydroid/cella-images-a13`,
+- **Packages:**
+  - cella 1.6.3-18 and cella-oneback 1.6.3-18 (RPMs).
+  - waydroid-sensors 0.2.0+git20261027-2.cella, installed 2026-12-13 17:45, with Android restarted
+    after it. The owner confirmed rotation works.
+  - **python3-gbinder 1.3.1+git7+cella1**, built by us and installed 18:09. It replaces Chum's
+    package, which was really gbinder-python 1.1.2 and crashed the session (§5, first trap). The
+    repo is `~/Projects/SFOS/gbinder-python`, branch `cella`.
+- **The Android 17 guest images are build 17:**
+  - system 71dd3eee4084b477…, vendor d5d969caf01e333a…
+  - They are the same files as cella-android's `out/` after build-17.log: system from 2026-12-13
+    09:06, vendor 08:31.
+  - They live in `/home/waydroid/cella-images`, which `/etc/waydroid-extra/images` links to. They
+    were copied by hand, not packaged.
+- **The A13 images and data are kept** for going back: `/home/waydroid/cella-images-a13`,
   `~defaultuser/.local/share/waydroid-a13`, `/root/waydroid.cfg.a13`.
-- `waydroid.cfg`: `vendor_type = HALIUM_17`, `mount_overlays = True`.
-- Installed in the guest:
-  - F-Droid
-  - microG v0.3.18 (GmsCore + Companion; the image spoofs the signature)
-  - Aurora 4.8.5-preload as a privileged system app (from Settings › cella's switch)
-  - Firefox Focus (the owner's)
-- Aurora's ToS, Google sign-in and microG's permissions are the owner's to accept.
-- Android is stopped and the dconf keys are unset (defaults).
+- **`waydroid.cfg`:** `vendor_type = HALIUM_17`, `mount_overlays = True`.
+- **Android is running**, started 18:10 to test the gbinder fix; the session stayed up. The codec
+  test is still active.
+- **Temporary debugging still in place:**
+  - `/run/user/100000/systemd/user/cella-session.service.d/50-cella-debug.conf` sets
+    `PYTHONFAULTHANDLER=1` (the session prints every thread's stack if it crashes). It is gone at
+    reboot; to remove it earlier, delete it and run `systemctl --user daemon-reload` as defaultuser.
+  - `/run/cella-dbg/watch-*.txt`: guest logcat per session, root-only.
+- **A test is live: the host's Qualcomm hardware codecs inside Android.** Five files are in
+  `/var/lib/waydroid/overlay/vendor/etc`; see §7. To undo, delete them and restart Android. It isn't
+  in cella's code yet.
+- **In the guest:**
+  - microG 0.3.18 (GmsCore + Companion) and Aurora 4.8.5-preload, both privileged system apps;
+  - F-Droid 2.0.3 as an ordinary app;
+  - and the owner's own apps.
+  - Aurora's ToS, Google sign-in and microG's permissions are the owner's to accept.
+- **dconf `/apps/cella/`:** `keep_running=-1` (until stopped) and `notifications=true`. On 2026-12-12
+  both were unset; leave them, they're the owner's.
+- **The host's media stack has the sfos-codecs packages** since 2026-12-13 17:45: ffmpeg
+  8.1.2+git1+codecs1 replaced Jolla's, plus x264, x265, dav1d, gst-plugins-ugly and -bad-extra. See
+  sfos-codecs' HANDOVER.
 
 **Confirmed by the owner:**
 
-- touch, covers, launcher icons and Back (OneBack) on the Android 17 guest (2026-12-09)
-- Firefox Focus installed through Aurora without a prompt: "done and works"
+- Touch, covers, launcher icons and Back (OneBack) on the Android 17 guest (2026-12-09).
+- Firefox Focus installed through Aurora without a prompt: "done and works".
+- Rotation with guest build 13 and typing with the host keyboard (2026-12-12).
+- "audio works now" (2026-12-13, cella 1.6.3-18).
+- With the host-codec test and sensors 2.cella (2026-12-13 evening): "YT works now as it should and
+  rotation works".
+- **Then: "Angry Birds 2 doesnt launch anymore".** Every Android start died a few seconds in. Cause:
+  §5, first trap; fixed 18:09. The owner's own retest of the game is still to come.
 
-**Verified on the tablet but not yet seen by the owner:**
+**Reported by the owner on 2026-12-13, each followed up in §7:**
 
-- The Settings › cella page:
-  - loads without QML warnings
-  - every switch tested over D-Bus/dconf
-- The owner hasn't looked at it yet (the tablet was locked).
+- YouTube is capped at 720p and slow to start a video.
+- Every Android restart sends the Settings app to the app switcher.
+- With the tablet in landscape, Android apps start in portrait.
 
-A test notification "cella-test8 / forwarding-test-8" may still sit in the owner's Events: swipe it.
+**Verified on the tablet but not yet seen by the owner:** the Settings › cella page (no QML warnings,
+every switch tested over D-Bus/dconf). A test notification "cella-test8 / forwarding-test-8" may still
+sit in the owner's Events: swipe it.
 
 **Git:**
 
-- Local branch `cella`, made from `main` = upstream Waydroid a1a1936 (`UPSTREAM`):
-  - 8abb9c7 `sfos/image`: build cella's Android 17 guest image
-  - 3206cef cella: Waydroid soft fork for Sailfish OS (1.6.3-6); this includes the owner's earlier WIP
-  - 3880253 sfos: developer handover
+- Local branch `cella`, made from `main` = upstream Waydroid a1a1936 (`UPSTREAM`). The latest commits:
+  - 8339f76 cella: Android's sound after every start (1.6.3-18)
+  - 8763666 image: covers, closing cards, fewer notifications, setup flags (builds 16–18)
+  - ce3ff7e HANDOVER: covers, video, YouTube, microG and setup findings
+- **Uncommitted (2026-12-13 afternoon):**
+  - this file;
+  - `sfos/waydroid-sensors/`: spec Release 2.cella and patch 0002 (installed on the tablet);
+  - `sfos/image/patches/hardware/waydroid/0008-…` and
+    `sfos/image/patches/external/stagefright-plugins/0001-…` (new folder);
+  - `sfos/hwcodec-test/`: copies of the live codec test's own files (§7). These are throwaway, not
+    for committing.
+  - Commit them only when the owner asks.
+- The guest tree's local commits (cella-android/android) are all exported to `sfos/image/patches/`
+  (§4).
 - `origin` is github.com/waydroid/waydroid: **never push there**.
 - No push or fork anywhere unless the owner asks.
 - Commit only when asked, as `ahjolinna <6993072+ahjolinna@users.noreply.github.com>` without a
@@ -121,7 +163,7 @@ cella launch ──► systemctl --user start cella-session.service ──► ce
 python3 -m unittest discover -s tests
 ```
 
-- 40 tests at 1.6.3-7. Two are skipped without `CELLA_TEST_APK`.
+- 79 tests at 1.6.3-18 (2026-12-13: all pass). Two are skipped without `CELLA_TEST_APK`.
 - `CELLA_TEST_APK=<aurora apk> CELLA_TEST_APK_SHA256=<its cert sha256>` runs the real-APK verifier
   tests.
 - `tests/test_apk.py` uses the host's `cryptography` for the RSA cases (skipped without it).
@@ -152,12 +194,13 @@ sh rpm/build-rpm.sh
 **Deploy to the tablet** (root SSH over USB, debug image; scp doesn't work, so pipe through cat):
 
 ```
-for f in cella-1.6.3-7.noarch.rpm cella-oneback-1.6.3-7.noarch.rpm; do dssh "cat > /tmp/$f" < rpm/out/$f; done
-dssh 'rpm -Uvh --replacepkgs /tmp/cella-1.6.3-7.noarch.rpm /tmp/cella-oneback-1.6.3-7.noarch.rpm; rm -f /tmp/cella-*.rpm; rpm -V cella cella-oneback'
+V=1.6.3-18   # the version you built
+for f in cella-$V.noarch.rpm cella-oneback-$V.noarch.rpm; do dssh "cat > /tmp/$f" < rpm/out/$f; done
+dssh "rpm -Uvh --replacepkgs /tmp/cella-$V.noarch.rpm /tmp/cella-oneback-$V.noarch.rpm; rm -f /tmp/cella-*.rpm; rpm -V cella cella-oneback"
 dssh 'systemctl restart waydroid-container.service'      # only while Android is stopped
 ```
 
-- `dssh` = `ssh -i ~/Projects/sailfishos-gta4xlve/build/ssh/id_ed25519_gta4xlve -o IdentitiesOnly=yes root@192.168.2.15`.
+- `dssh` = the port's SSH command in §6 (its own key and known_hosts; never skip the host-key check).
 - `%post` runs `systemctl-user daemon-reload` for the user units.
 - cella has no `upgrade` command. Before a container start, the container manager rewrites a stale LXC
   config and the base props itself (`tools_config_stale()`).
@@ -204,21 +247,50 @@ sh ~/Projects/sailfishos-gta4xlve/scripts/watch-build.sh cella-build 'cella-a17-
 - A kati re-read after source edits is ~10 GB, which is fine.
 - `systemimage vendorimage` takes 14–17 min incremental. The full run 4 took 11 h 27 min.
 
-**Image patches** (local commits in the tree, exported to `sfos/image/patches/`):
+**Image patches** (local commits in the tree, exported to `sfos/image/patches/`; `apply-patches.sh`
+applies them in folder order). "Image": the build that first had it, where the patch says so. **Five
+are in no image yet: they wait for build 18**, which is on hold until the owner asks. The full list,
+2026-12-13:
 
-| Patch | Why |
-|---|---|
-| system/core 0001 (3d36c7a) | ueventd: `fsopen()` is Linux 5.2+; on ENOSYS skip the uevent regeneration (host kernel 4.14) |
-| system/apex 0002 (1204ee6) | apexd: read-only /sys on ENOSYS; unlabeled loop nodes when setfscreatecon fails (SELinux built in, no policy); mkdir /dev/block |
-| frameworks/native 0001 (0bf5d6c) | libui (API 36+) accepts IMapper 2/3 again: the host only has the passthrough mapper 2.x |
-| hardware/interfaces 0001 (41cd4fb) | mapper 2.1 passthrough: gralloc.qcom lacks gralloc1 function 23 → the 2.1 extras are optional (2.0 behaviour) |
-| vendor/waydroid/init 0001 (579d178) | waydroid-init is MAINLINE-only: keep a Halium host's gralloc/EGL/vulkan props and the gralloc 2.0 service |
-| hardware/waydroid 0001 (1d307d5) | A14+ app layers are `VRI-<pkg>/<title>` (no `TID:`): find the task through the task table |
-| hardware/waydroid 0002 (8b8a6aa) | task HAL's hand-written IActivityTaskManager numbers for A17 (setFocusedTask 18, removeTask 20, removeAllVisibleRecentTasks 21); IPlatform descriptor `id.waydro.waydroid.IPlatform` |
-| hardware/waydroid 0003 (11c2886) | single-window mode: keep focus on a task drawn inside the app's window (the installer's "Install?" dialog was aborted by a refocus) |
-| frameworks/waydroid 0001 (014bcbc) | WayDroidService keeps its PackageMonitor in a field (A17 holds it weakly → GC'd → no install/remove events) |
-| external/minigbm 0001 (8bac9b9) | gbm_mesa_driver only with Mesa's libgbm |
-| packages/apps/SetupWizard 0001 | WayDroid-ATV's "skip bluetooth pairing", rebased |
+| Patch | Why | Image |
+|---|---|---|
+| build/soong 0001 | GOMEMLIMIT/GOGC on soong_build's command line (Soong runs it under `env -i`); the RAM caps work only through this | all |
+| system/core 0001 | ueventd: `fsopen()` is Linux 5.2+; on ENOSYS skip the uevent regeneration (host kernel 4.14) | ≤ 11 |
+| system/core 0002 | libcutils: ask the fd whether it is a memfd when readlink is refused. Chromium's sandbox made every WebView page blank (this guest uses ashmem) | 14 |
+| system/apex 0002 | apexd: read-only /sys on ENOSYS; unlabeled loop nodes when setfscreatecon fails (SELinux built in, no policy); mkdir /dev/block | ≤ 11 |
+| frameworks/native 0001 | libui (API 36+) accepts IMapper 2/3 again: the host only has the passthrough mapper 2.x | ≤ 11 |
+| hardware/interfaces 0001 | mapper 2.1 passthrough: gralloc.qcom lacks gralloc1 function 23 → the 2.1 extras are optional (2.0 behaviour) | ≤ 11 |
+| vendor/waydroid/init 0001 | waydroid-init is MAINLINE-only: keep a Halium host's gralloc/EGL/vulkan props and the gralloc 2.0 service | ≤ 11 |
+| external/minigbm 0001 | gbm_mesa_driver only with Mesa's libgbm | ≤ 11 |
+| packages/apps/SetupWizard 0001 | WayDroid-ATV's "skip bluetooth pairing", rebased | ≤ 11 |
+| hardware/waydroid 0001 | A14+ app layers are `VRI-<pkg>/<title>` (no `TID:`): find the task through the task table | ≤ 11 |
+| hardware/waydroid 0002 | task HAL's hand-written IActivityTaskManager numbers for A17 (setFocusedTask 18, removeTask 20, removeAllVisibleRecentTasks 21); IPlatform descriptor `id.waydro.waydroid.IPlatform` | ≤ 11 |
+| hardware/waydroid 0003 | single-window mode: keep focus on a task drawn inside the app's window (the installer's "Install?" dialog was aborted by a refocus) | ≤ 11 |
+| hardware/waydroid 0004 | tell lipstick which way Android's picture faces (buffer transform in the frame's own commit; alien_surface beside the xdg toplevel) | 12 |
+| hardware/waydroid 0005 | Waydroid's stub sensors HAL service: the A17 guest had AOSP's example HAL, a fixed accelerometer | 13 |
+| hardware/waydroid 0006 | pause Android while lipstick shows its window as a cover or hides it (picture covers) | 16 |
+| hardware/waydroid 0007 | end a closed card's app at once, and keep its last frame off a new card | 17 |
+| **hardware/waydroid 0008** | make the full-UI "Waydroid" window only when it is kept (`waydroid.background_start` false). It mapped for a moment at every start, so lipstick raised it and dropped to the switcher (§5) | **none: 18** |
+| frameworks/waydroid 0001 | WayDroidService keeps its PackageMonitor in a field (A17 holds it weakly → GC'd → no install/remove events) | ≤ 11 |
+| frameworks/waydroid 0002 | publish the display rotation (`waydroid.display_rotation`) for the hwcomposer | 12 |
+| frameworks/waydroid 0003 | `closeTask`, which ends a closed task's app at once (removeTask waited ~10 s for the next idle) | 17 |
+| frameworks/waydroid 0004 | no Bluetooth test in setprop (WayDroid-ATV's "hello??????" and BT on at every call) | 17 |
+| **frameworks/waydroid 0005** | don't front a home task (Settings' FallbackHome) when showing an app | **none: 18** |
+| **frameworks/waydroid 0006** | no "Missing DMA-BUF support" notification (a hybris kernel has ION, no DMA-BUF heaps) | **none: 18** |
+| **frameworks/base 0001** | no keyboard-layout notification for the host compositor's keyboard (wayland_keyboard) | **none: 18** |
+| device/waydroid 0001 | take the sensors from the host again (HIDL 1.0 in the device manifest + the stub gated by waydroid.stub_sensors_hal) | 13 |
+| device/waydroid 0002 | keep Android's volume at full (config_useFixedVolume): the host owns the volume | 15 |
+| device/waydroid 0003 | leave out Bluetooth, AudioFX, Seedvault and the like: memory on a 4 GB tablet | 16 |
+| device/waydroid 0004 | leave out LineageOS's updater | 17 |
+| device/waydroid 0005 | no colour fade when Android's screen goes off (the cover kept a black frame) | 17 |
+| **device/waydroid 0006** | count the device as set up (DEVICE_PROVISIONED, USER_SETUP_COMPLETE): cella disables the setup wizard, and Settings exited with "Device is not provisioned" | **none: 18** |
+| vendor/lineage 0001 | let devices leave out Seedvault | 16 |
+| vendor/lineage 0002, 0003 | keep Seedvault's backup transport with Seedvault; let devices leave out the updater | 17 |
+| **external/stagefright-plugins 0001** | don't list FFmpeg's AV1 decoder: it decodes nothing on ARM, and YouTube stalled on it for 10–20 s before falling back to VP9 (§7) | **none: 18** |
+
+cella already works around two of them: frameworks/waydroid 0005 since 1.6.3-15 (Settings opens by its
+action) and device 0006 since 1.6.3-16 (cella sets both flags at unlock). So for those two, build 18
+tidies up rather than fixing anything the owner sees. hardware/waydroid 0008 and stagefright 0001 do fix visible problems.
 
 On the host side, cella's tools handle the rest:
 
@@ -239,6 +311,42 @@ The first time on a device, run `cella init -f` with the images in `/etc/waydroi
 HALIUM_17 by itself.
 
 ## 5. Traps (each one cost time)
+
+- **Chum's python3-gbinder "1.3.1+git7" is gbinder-python 1.1.2, and it kills the session on
+  notification images** (2026-12-13).
+  - The symptom: `cella-session.service` died with SIGSEGV a few seconds after Android was ready.
+    Android went down with it, so every app launch failed ("Angry Birds 2 doesnt launch").
+    The 11:03 crash the same morning was very likely the same.
+  - **How it was found:** `PYTHONFAULTHANDLER=1` through a runtime drop-in for the user unit. It
+    showed the crashing thread in `tools/interfaces/INotifications.py` line 81:
+    `reader.read_byte_array()` on a forwarded notification's image. rich-core keeps no cores while
+    its privacy notice isn't accepted, which is the owner's call.
+  - **Cause:** Chum's commit 7a4b167 ("Add patch for older cython") moved the package's `upstream`
+    submodule from 1.3.1 (86b8feb) back to a2c5093 = 1.1.2. 1.1.2's `read_byte_array` does
+    `return <object>ptr, len`: it casts the array's data pointer to a Python object. Python then
+    increments a "refcount" inside the read-only binder buffer, which is SIGSEGV. The cella code (from
+    Waydroid 1.6.3) expects 1.3.x, which returns the bytes.
+  - **1.3.1 still has two traps with libgbinder 1.1.56:**
+    - A null string16/string8 is decoded from NULL, which is SIGSEGV too.
+    - An empty or null byte array comes back as a non-NULL pointer with length 0, and the
+      zero-length Cython view raises ValueError.
+  - **The fix:** our build `python3-gbinder-1.3.1+git7+cella1` (repo
+    `~/Projects/SFOS/gbinder-python`, branch `cella`, Chum's repo + 31821b9).
+    - The submodule is back at 1.3.1, built without `--cython` (1.3.x rejects it, upstream issue
+      #21).
+    - The no-noexcept patch is applied only where `sailfishos_version` ≤ 5.0. The port's builder
+      doesn't define that macro, and stripping `noexcept` under Cython 3 would leak callback
+      exceptions into the thread state.
+    - Patch 002: null strings → None (and their copies freed); byte arrays → a `bytes` copy, `b""`
+      for empty ones.
+  - **Build:** `USE_DIR=1 RPM_BUILD_NCPUS=4 sh ~/Projects/sailfishos-gta4xlve/scripts/build-mw.sh
+    ~/Projects/SFOS/gbinder-python gbinder-python.spec` (4.5 min).
+  - **Checked:** with it, the same boot (Firefox Focus starting, notification images processed) left
+    the session running, with no WayDroidNotifications errors.
+  - **Searches:** porters archive "waydroid notification", "gbinder segfault" and "waydroid session
+    crash": 0 hits. Waydroid's issues: none. gbinder-python has issue #22 (a different
+    use-after-free in local_transact_callback) and #21 (`--cython`).
+  - **Telling Chum** (an issue or PR on sailfishos-chum/gbinder-python) is the owner's decision.
 
 - **Android had no sound: Sailfish's PulseAudio refuses its audio HAL** ("Denied access to client with
   invalid authentication data" in the journal at Android's start). PulseAudio admits its own user or its
@@ -339,6 +447,53 @@ HALIUM_17 by itself.
   reload (on return from the switcher) and every new video failed: "fmt.noneavailable",
   PLAYER_ERROR within 10 ms of loadVideo. Turning attestation on is the owner's choice (it runs
   Google's DroidGuard code). Logs: grep GmsGuardHandleImpl/DGFallback/PoTokens.
+- **A Codec2 store that Android is told about but can't reach stops all of Android's codecs**
+  (2026-12-13, host codec test).
+  - The test declares the host's Qualcomm service in the guest's VINTF:
+    `android.hardware.media.c2@1.0::IComponentStore/default`.
+  - When that service crash-looped, media.codec and media.codeclist.generator waited for the
+    "default" store, and no codec worked at all.
+  - So cella may declare the store only when it is sure the service runs. Check
+    `init.svc.<name>=running` and `lshal`.
+- **minijail reads the seccomp policy files with O_NOFOLLOW.** The host's Codec2 service loads
+  `/vendor/etc/seccomp_policy/codec2.vendor.{base,ext}.policy`, which inside the container is the
+  guest's /vendor.
+  - A symlink to `/vendor_extra/etc/seccomp_policy/…` aborts the service with "Could not read base
+    policy file".
+  - Copies work (mode 644).
+- **Codec order: an XML `rank` attribute beats the component's own rank, and lower comes first.**
+  - The guest's FFmpeg decoders had rank 0 and Qualcomm's report 256, so FFmpeg won every type.
+  - With `rank="512"` on c2.ffmpeg's h264/hevc/vp8/vp9 decoders, `dumpsys media.player` lists c2.qti
+    first.
+  - The Codec2 client also sorts the store named "default" first.
+- **The guest's media XML search order** is /product/etc, /odm_extra/etc, /vendor_extra/etc,
+  /odm/etc, /vendor/etc, /system/etc. `<Include href="media_codecs_c2.xml"/>` in a guest file
+  therefore finds the host's Qualcomm list first.
+  - That list is Qualcomm-proprietary: include it at run time, never copy it into a repo.
+  - An included file may have `<MediaCodecs>` or `<Included>` as its root.
+- **FFmpeg's AV1 decoder decodes nothing on ARM.** In this build it is a hwaccel-only wrapper (VA-API),
+  and libdav1d is off in the arm64 build.
+  - YouTube took the listed c2.ffmpeg.av1.decoder for a decoder.
+  - It stalled ("android.stuck.bufferfull") and fell back to VP9 after 10–20 s: the owner's "takes
+    a long time for the video to start".
+  - external/stagefright-plugins 0001 drops the entry (build 18). The test overlay's list leaves it
+    out already.
+- **The full-UI window flashes at every Android start, and lipstick reacts to it.** The guest
+  hwcomposer always made its "Waydroid" toplevel at init, and with `waydroid.background_start` (true)
+  destroyed it at once.
+  - `window::create` commits, waits for the configure and attaches a 1x1 buffer, so the window
+    mapped.
+  - Lipstick raised it over the Sailfish app in front (the owner had Settings › cella open) and,
+    when it went away, dropped to the app switcher. The owner saw "minimises (goes to multitask
+    view) the settings app".
+  - In logcat, "creating toplevel task=0 app=Waydroid" appears ~11 s before any task. It isn't the
+    boot animation: `debug.sf.nobootanimation=1`.
+  - hardware/waydroid 0008 makes the window only when it is kept (build 18).
+- **Android learns the device orientation only on a change.** waydroid-sensord forwards SensorFW's
+  orientation events, and SensorFW sends one only when the orientation changes. So an app opened
+  with the tablet already in landscape started in portrait until the tablet was turned.
+  waydroid-sensors patch 0002 sends the current orientation when Android enables the sensor
+  (2.cella, built, not installed).
 - **"Android settings" opened nothing.** WayDroidService.frontOrLaunch fronts any task whose
   activities belong to the package (findTaskForPackage), and Settings' FallbackHome, a home task
   the composer never shows (blacklisted_apps), is com.android.settings too. cella 1.6.3-15 opens
@@ -490,6 +645,13 @@ Helpers: on the host run `sh ~/Projects/sailfishos-gta4xlve/scripts/tablet/push.
 | screenshot | port `scripts/tablet-screenshot.sh` (unblanks first; not on the lock screen) |
 | open the page | `u dbus-send --session --dest=com.jolla.settings /com/jolla/settings/ui com.jolla.settings.ui.showPage string:"system_settings/info/cella"`; QML warnings go to the journal as `jolla-settings[pid] [W]`. Kill the Settings instance you started by PID afterwards |
 | D-Bus API by hand | `dbus-send --system --print-reply --dest=id.waydro.Container /ContainerManager id.waydro.ContainerManager.GetAndroidInfo` |
+| SSH to the tablet | `ssh -i ~/Projects/sailfishos-gta4xlve/build/ssh/id_ed25519_gta4xlve -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/Projects/sailfishos-gta4xlve/build/ssh/known_hosts root@192.168.2.15`. The tablet's host key is in the port's known_hosts; ~/.ssh/known_hosts has a stale one, so never bypass the check. For long commands write a script, `cat > /run/y.sh` over ssh, run it and remove it |
+| restart Android | as defaultuser with `XDG_RUNTIME_DIR=/run/user/100000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/100000/dbus/user_bus_socket`: `systemctl --user stop cella-session.service`; wait until `lxc-info -P /var/lib/waydroid/lxc -n waydroid -s` says STOPPED; `systemctl --user start --no-block cella-session.service`; poll `a /system/bin/getprop sys.boot_completed x` for 1 (~26 s) |
+| Codec2 stores | `a /system/bin/lshal x \| grep media.c2`; logcat "Available Codec2 services" (expect "default" "ffmpeg" "software" "__ApexCodecs__" with the host test) ; `a /system/bin/getprop init.svc.cella-host-codec2 x` |
+| codec list and order | `a /system/bin/dumpsys media.player x`: each media type lists its decoders, the first is preferred. A list change needs an Android restart (or `start media.codeclist.generator`, see §5) |
+| which decoder a video uses | logcat, grep `CCodec\|MediaCodec\|Codec2Client` for the component name (c2.qti.… or c2.ffmpeg.…) and `stuck`. **Always add `\| grep -vE 'https?:'`** (YouTube logs video IDs and URLs) **and `\| grep -vi fingerprint`** |
+| a guest service's crash | `/data/tombstones/` and logcat "DEBUG". Tombstone headers carry the build fingerprint: filter it out before printing anything |
+| test the host's codecs by hand | `a /vendor_extra/bin/hw/vendor.qti.media.c2@1.0-service x` would run it as root without seccomp; use the init service (§7) instead, which runs it as mediacodec like the host does |
 
 Cold start, for reference (session 5 on build 11):
 
@@ -500,6 +662,116 @@ Cold start, for reference (session 5 on build 11):
 There's no single hog, which is why the session stays warm.
 
 ## 7. Open items and ideas
+
+- **2026-12-13 afternoon: what's next, in order.** The owner reported three things that day:
+  "YouTube quality is now capped at 720p", "it takes a long time for the video to start", Settings
+  going to the app switcher at each Android restart, and apps opened in landscape starting in
+  portrait. On codecs the owner said: "I would rather have proper hardware decorder support than
+  any software" and "proprietary codecs are allowed to be enabled".
+
+  1. **waydroid-sensors 2.cella: installed 2026-12-13 17:45, Android restarted.** The new
+     waydroid-sensord runs (the container start launches it; the stop ends it). **Still the owner's
+     check:** with the tablet already in landscape, open an Android app; it should start in landscape.
+     Commit the spec change and patch 0002 when the owner asks.
+
+  2. **Hardware video: the owner's YouTube test of the live overlay.**
+     - **The theory to test.** YouTube's start delay is the AV1 stall (§5). The 720p cap is YouTube
+       judging a software decoder (c2.ffmpeg VP9/H.264, rank 0 until the test), not the hardware.
+       With c2.qti first, YouTube should offer 1080p and start at once.
+     - **What to look at while the owner plays a video:**
+       - logcat: which component is created (c2.qti.vp9.decoder or c2.qti.avc.decoder), any
+         "stuck", and errors from the service, "media.hwcodec";
+       - the resolutions YouTube offers;
+       - start time; green or garbled frames; seeking; pausing to a cover and back.
+       - Filter URLs and the fingerprint (§6).
+     - **What runs now** (files under `/var/lib/waydroid/overlay/vendor/etc/`). cella's own three are
+       copied to `sfos/hwcodec-test/` (uncommitted, with a README); the policies are the host's and
+       stay out of the repo:
+       - `init/cella-host-codec2.rc`: `service cella-host-codec2
+         /vendor_extra/bin/hw/vendor.qti.media.c2@1.0-service`, class hal, user mediacodec, groups
+         mediadrm camera drmrpc system, `ioprio rt 4`, task_profiles ProcessCapacityHigh. These are
+         the host rc's values.
+       - `vintf/manifest/cella-host-codec2.xml`: hidl `android.hardware.media.c2`, hwbinder,
+         `@1.0::IComponentStore/default`.
+       - `seccomp_policy/codec2.vendor.base.policy` and `codec2.vendor.ext.policy`: copies of the
+         host's (§5: no symlinks).
+       - `media_codecs_ffmpeg_c2.xml`: it shadows the guest's file of the same name (variant
+         `_ffmpeg_c2`). Its root is `<MediaCodecs>`, with `<Include href="media_codecs_c2.xml"/>`
+         (the host's list) and the guest's FFmpeg decoders without AV1. The h264, hevc, vp8 and
+         vp9 ones are at `rank="512"`.
+     - **What the host has.** The service is 32-bit HIDL, from the host /vendor (Android 17, SDK 37,
+       board atoll). The guest has the 32-bit libraries (waydroid_arm64 with arm as second arch),
+       and WayDroid's linkerconfig gives /vendor_extra/bin the vendor namespace, searching
+       /vendor_extra/${LIB}.
+       - Codecs: c2.qti avc, hevc, vp8 and vp9 decoders, plus their .secure variants. Encoders:
+         avc, hevc, heic and vp8.
+       - Hardware: Venus at /dev/video32 and /dev/video33.
+       - cella's lxc.py already passes /dev/ion, /dev/kgsl-3d0, /dev/video* and /dev/dma_heap/*.
+     - **Checked so far:**
+       - `init.svc.cella-host-codec2=running`;
+       - lshal lists IComponentStore/default;
+       - "Available Codec2 services: default ffmpeg software __ApexCodecs__";
+       - dumpsys media.player has c2.qti first for avc, hevc, vp8 and vp9.
+       - **The owner's playback (17:4x): "YT works now as it should".** The logcat of that session
+       was lost to the 17:46 restart, so which decoder YouTube used isn't recorded.
+     - **But seccomp killed the service twice** (init: "Service 'cella-host-codec2' received
+       SIGSYS", 17:48:26 and 17:48:27; init restarted it). No tombstone and no syscall number were
+       written. To do: find the blocked call, for example by running the service once with
+       minijail's logging, or comparing the host's policy against what the guest's bionic calls.
+       Until then, a crash just sends Android to FFmpeg.
+
+  3. **If it works, build it into cella** (a design, not written yet):
+     - **A `prepare_overlay(args)`** beside `store_manager.prepare_overlay(args)` in
+       container_manager's start, before `mount_rootfs`. Something like
+       `tools/actions/codec_manager.py`. Only for a HALIUM container, and only when the host has
+       `/vendor/bin/hw/vendor.qti.media.c2@1.0-service` and `/vendor/etc/media_codecs_c2.xml`.
+       Else it removes its files.
+     - **It writes** the rc, the VINTF fragment and the policy copies as above. Take the rc's user,
+       groups and ioprio from the host's own rc in `/vendor/etc/init/`, not hard-coded. Copy only
+       the policy files that rc names, each time, so they follow host updates.
+     - **Its own variant name**, for example `_cella_c2`, instead of shadowing the guest's
+       `media_codecs_ffmpeg_c2.xml`. `tools.cella.codecs_variant_prop()` then returns that variant
+       when the file exists.
+       - The file = an Include of the host's list (never a copy: it is Qualcomm-proprietary) + the
+         guest's FFmpeg list. Read the FFmpeg list from the image at start, and add `rank="512"`
+         to each decoder whose media type the host list covers.
+       - That keeps working when the guest's list changes. After build 18 the AV1 entry is gone
+         from the guest's list anyway.
+     - **Never declare the store unless the service can start** (§5: a dead store stops every
+       codec). Maybe check after boot that `init.svc` says running, and otherwise turn it off for
+       the next start, with a log line.
+     - **A Settings switch?** "Hardware video decoding", on by default. That's the owner's call.
+     - **Open questions:**
+       - The host list also has the `.secure` decoders. Widevine L1 apps may try them and fail, since
+         the container has no TZ/DRM access. Watch for it; an Include can't drop single entries.
+       - Hardware encoding (camera apps, video calls) comes with it: test it once.
+       - Tests in `tests/test_cella.py` for the generation (rank rewrite, variant prop, MAINLINE
+         skip).
+     - **Searches before this fix (CLAUDE.md):**
+       - porters archive "waydroid codec", "c2.qti" and "venus": 0 hits;
+       - hadk-faq and HADK HOT: nothing about Waydroid codecs.
+       - Upstream Waydroid's own handling of host codecs on Halium was not searched; do that before
+         writing step 3.
+
+  4. **Guest build 18** (on hold until the owner asks). It has hardware/waydroid 0008 (Settings to
+     the switcher), stagefright 0001 (AV1) and the four tidy-ups in §4's table. Use the incremental
+     command in §4 with the RAM caps of the last full analysis (18GiB/50), then deploy as in §4 and
+     restart Android.
+     - Build 18 drops the AV1 entry from the guest's list. If the test overlay is still in place, its
+       own list (a copy of the old guest list without AV1) is then stale: replace it by step 3.
+
+  5. **Session SIGSEGVs: solved 18:09** (§5, first trap: Chum's python3-gbinder was 1.1.2). Left
+     to do:
+     - make the faulthandler permanent in cella: `Environment=PYTHONFAULTHANDLER=1` in
+       `sfos/systemd/cella-session.service`; the trace then goes to the journal;
+     - have cella's RPM require `python3-gbinder >= 1.3.1+git7+cella1`, or at least warn about a
+       1.1.x module;
+     - commit the gbinder-python branch, when the owner asks.
+
+  6. **Codec packages for the host** (`~/Projects/SFOS/sfos-codecs`, own HANDOVER):
+     ffmpeg 8.1.2 with every decoder plus x264/x265/dav1d, gst-plugins-ugly and gst-plugins-bad-extra
+     (x265enc) 1.28.6, version-synced with Sailfish OS. They are for Sailfish apps, not Android.
+     Android decodes with its own Codec2 (FFmpeg in the guest, Qualcomm's with the test).
 
 - **Owner to check** Settings › cella by eye, and swipe the leftover test notification.
 - **Rotation, the Sailfish keyboard, copy & paste** (owner's request 2026-12-12; research in the
@@ -616,6 +888,11 @@ There's no single hog, which is why the session stays warm.
 - **Privacy:**
   - Device logs go in 0700 folders.
   - Never print the serial: `persist.adb.wifi.guid` contains it, and so do fingerprints and cmdline.
+  - Filter `fingerprint` out of every logcat grep, tombstone and getprop listing. On 2026-12-13 a
+    tombstone header printed the guest's build fingerprint once.
+  - Filter `https?:` out of logcat: YouTube logs video IDs, cpn values and stream URLs.
+  - Never print IMEI/IMSI/ICCID/phone numbers, Bluetooth names or addresses, or GPS coordinates.
+    Mask SSIDs and MACs.
   - Don't read the owner's notifications.
 - **The owner's things:**
   - Accepting ToS, EULAs and sign-ins (Aurora, Google, microG permissions) is the owner's job.
@@ -623,6 +900,8 @@ There's no single hog, which is why the session stays warm.
   - Don't use their personal APKs from ~/Downloads.
 - **Jolla's code:** the Jolla Phone (JP26) is a reference for layouts only. Copy none of Jolla's
   proprietary code (the AAS settings page included).
+- **The host's vendor files:** Qualcomm's and Samsung's files (media_codecs_c2.xml, seccomp policies,
+  blobs) are used at run time from /vendor_extra or copied on the device. Never put them in a repo.
 - **Processes:** kill by PID.
 - **Downloads:** each into its own new folder. Run Python on them with `-I`, and never run downloaded
   scripts.
