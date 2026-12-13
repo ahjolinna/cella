@@ -1,0 +1,240 @@
+From a0e7388f6edd45db95291f2f51a2d09323d94ff0 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:02:07 +0200
+Subject: [PATCH 6/7] hwcomposer: pause Android while lipstick shows its window
+ as a cover or hidden
+
+Sailfish OS's lipstick tells an alien_surface whether its window is hidden
+or shown as a cover in the app switcher, as it tells native apps, and
+sends no wl_surface.enter/leave of its own. With picture covers (the
+default; waydroid.live_covers=false) either state counts as off screen:
+once every window has been off screen for 500 ms, Android sleeps as a
+phone's screen-off would put it, the app stops (its own background
+playback goes on), and the card keeps the last frame as its cover. Back
+on screen, Android wakes at once and the card's task comes to the front.
+Live covers keep the old behaviour. persist.waydroid.unfocused_doze_ms=0
+no longer turns picture covers off: the user chose them in Settings >
+cella.
+
+In cella's guest from build 16.
+---
+ hwcomposer/wayland-hwc.cpp | 113 +++++++++++++++++++++++++++++++++----
+ hwcomposer/wayland-hwc.h   |  12 ++++
+ 2 files changed, 113 insertions(+), 12 deletions(-)
+
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 2930900..d4fb2ee 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -564,18 +564,36 @@ window_owns_display_geometry(struct window *window)
+ 
+ /* (Re)start the grace timer; deactivate_worker re-checks state once it
+  * expires. Safe to call repeatedly -- each call just pushes the deadline. */
++static void
++arm_screen_check(struct display *display, std::chrono::milliseconds grace)
++{
++    std::scoped_lock lock(display->deactivate_mutex);
++    display->deactivate_deadline = std::chrono::steady_clock::now() + grace;
++    display->deactivate_armed = true;
++    display->deactivate_cond.notify_one();
++}
++
+ static void
+ arm_deactivate_check(struct display *display)
+ {
+     auto grace = unfocused_doze_grace();
+     if (grace <= std::chrono::milliseconds::zero())
+         return;
++    arm_screen_check(display, grace);
++}
++
++static void
++cancel_screen_check(struct display *display)
++{
+     std::scoped_lock lock(display->deactivate_mutex);
+-    display->deactivate_deadline = std::chrono::steady_clock::now() + grace;
+-    display->deactivate_armed = true;
+-    display->deactivate_cond.notify_one();
++    display->deactivate_armed = false;
+ }
+ 
++/* How long every lipstick window stays off screen before Android sleeps. One
++ * gesture changes several states (cover, hidden, focus), and swiping to the
++ * home screen and straight back should not stop and restart the app. */
++static constexpr auto kOffScreenSettle = std::chrono::milliseconds(500);
++
+ static void
+ xdg_toplevel_handle_configure(void *data, struct xdg_toplevel *,
+                               int32_t width, int32_t height,
+@@ -789,14 +807,69 @@ static const struct xdg_toplevel_listener xdg_toplevel_listener = {
+     xdg_toplevel_handle_close,
+ };
+ 
+-/* lipstick sends its own configure to an alien_surface (size and the hidden or
+- * cover state). The xdg toplevel carries the same size and focus, so only the
+- * ack is needed. */
++/* Sailfish OS: whether Android apps go on running while lipstick shows them
++ * as covers or not at all (Settings > cella, "live" covers), or pause until
++ * they are on screen again ("picture" covers, the default). */
++static bool
++live_covers()
++{
++    return property_get_bool("waydroid.live_covers", false);
++}
++
++/* Whether lipstick has this window off screen in a way that pauses Android:
++ * hidden, or a cover while covers are pictures. Android then sleeps as a
++ * phone's screen-off would put it (the app stops, background playback of its
++ * own goes on), and the card keeps the last frame: the picture cover. */
++static bool
++window_off_screen(const struct window *window, bool live)
++{
++    if (!window->alien_surface || live)
++        return false;
++    return window->alien_hidden || window->alien_cover;
++}
++
++/* lipstick sends its own configure to an alien_surface: the size, which the
++ * xdg toplevel carries too, and whether the window is hidden or a cover. */
+ static void
+-alien_surface_handle_configure(void *, struct alien_surface *alien_surface,
+-                               uint32_t, uint32_t, struct wl_array *, uint32_t serial)
++alien_surface_handle_configure(void *data, struct alien_surface *alien_surface,
++                               uint32_t, uint32_t, struct wl_array *states, uint32_t serial)
+ {
++    struct window *window = (struct window *)data;
++    struct display *display = window->conn->dpy;
++
+     alien_surface_ack_configure(alien_surface, serial);
++
++    bool hidden = false, cover = false;
++    if (states) {
++        const uint32_t *state = static_cast<const uint32_t *>(states->data);
++        const size_t count = states->size / sizeof(uint32_t);
++        for (size_t i = 0; i < count; i++) {
++            if (state[i] == ALIEN_SURFACE_STATE_HIDDEN)
++                hidden = true;
++            else if (state[i] == ALIEN_SURFACE_STATE_COVER)
++                cover = true;
++        }
++    }
++    if (hidden == window->alien_hidden && cover == window->alien_cover)
++        return;
++
++    const bool live = live_covers();
++    const bool was_off = window_off_screen(window, live);
++    window->alien_hidden = hidden;
++    window->alien_cover = cover;
++    ALOGI("lipstick: %s#%s %s", window->appID.c_str(), window->taskID.c_str(),
++          hidden ? "hidden" : cover ? "is a cover" : "on screen");
++
++    if (was_off && !window_off_screen(window, live)) {
++        /* Back on screen: wake Android now, before lipstick's other states
++         * for the same gesture, and bring this card's task to the front if
++         * Android's focus moved on meanwhile. */
++        cancel_screen_check(display);
++        force_screen_wakeup(display);
++        display->want_frame.store(true);
++        reassert_task_focus(window->conn, window->surface, "back on screen");
++    }
++    update_screen_power(display);
+ }
+ 
+ /* lipstick asks the first surface interface that takes a close, which is the
+@@ -1168,6 +1241,7 @@ window::create(struct wl_conn *conn, bool use_subsurfaces, std::string appID, st
+         window->alien_client = alien_manager_create_alien_client(conn->alien_manager, package.c_str());
+         alien_client_add_listener(window->alien_client, &alien_client_listener, window.get());
+         window->alien_surface = alien_client_get_alien_surface(window->alien_client, window->surface);
++        display->alien_host.store(true);
+         alien_surface_add_listener(window->alien_surface, &alien_surface_listener, window.get());
+     }
+ 
+@@ -1434,12 +1508,19 @@ static constexpr auto kNewWindowAwakeGrace = std::chrono::seconds(10);
+ 
+ static bool any_window_visible(struct display *display) {
+     auto now = std::chrono::steady_clock::now();
++    const bool live = live_covers();
+     for (auto const& [key, w] : display->windows) {
+         (void)key;
+         if (!w)
+             continue;
+-        if (w->outputs_entered > 0 && !w->suspended)
++        if (w->alien_surface && !live) {
++            /* lipstick sends no wl_surface.enter/leave of its own: its
++             * hidden and cover states say whether the window is on screen. */
++            if (!window_off_screen(w.get(), live))
++                return true;
++        } else if (w->outputs_entered > 0 && !w->suspended) {
+             return true;
++        }
+         /* A just-launched app hasn't been shown yet, so outputs_entered == 0.
+          * If we let the display sleep now it can never draw its first frame (a
+          * dozed display pauses rendering), the compositor never shows it, and
+@@ -1452,7 +1533,10 @@ static bool any_window_visible(struct display *display) {
+ }
+ 
+ static void set_screen_state(struct display *display, bool on) {
+-    if (property_get_int32("persist.waydroid.unfocused_doze_ms", kUnfocusedDozeDefaultMs) == 0)
++    /* 0 turns the doze off, but not lipstick's picture covers: the user
++     * chose those in Settings > cella (waydroid.live_covers). */
++    if (property_get_int32("persist.waydroid.unfocused_doze_ms", kUnfocusedDozeDefaultMs) == 0
++            && !(display->alien_host.load() && !live_covers()))
+         return;
+     if (display->screen_on == on)
+         return;
+@@ -1613,7 +1697,10 @@ static bool any_window_engaged(struct display *display) {
+ void update_screen_power(struct display *display) {
+     std::scoped_lock lock(display->windowsMutex);
+     if (!any_window_visible(display)) {
+-        set_screen_state(display, false);
++        if (display->alien_host.load() && display->screen_on)
++            arm_screen_check(display, kOffScreenSettle);
++        else
++            set_screen_state(display, false);
+     } else if (any_window_engaged(display)) {
+         set_screen_state(display, true);
+     } else if (display->screen_on) {
+@@ -1629,7 +1716,9 @@ static void deactivate_settled_check(struct display *display) {
+     std::scoped_lock lock(display->windowsMutex);
+     if (!display->screen_on)
+         return;
+-    if (any_window_engaged(display))
++    /* Engagement keeps Android awake only for a window on screen: lipstick's
++     * cover can still be the activated window (kOffScreenSettle). */
++    if (any_window_visible(display) && any_window_engaged(display))
+         return;
+     set_screen_state(display, false);
+ }
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index 5260ebb..3ac0182 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -390,6 +390,14 @@ struct window {
+     int outputs_entered = 0;
+     bool suspended = false;
+ 
++    /* lipstick's (Sailfish OS) word on this window, from its alien_surface
++     * configure: hidden (not on screen at all) and cover (shown as a cover in
++     * the app switcher). Native Sailfish apps learn the same from it. Unless
++     * covers are live (waydroid.live_covers), either one counts as off screen
++     * and pauses Android; see window_off_screen. Wayland thread. */
++    bool alien_hidden = false;
++    bool alien_cover = false;
++
+     /* A newly-mapped toplevel has outputs_entered == 0 until the compositor
+      * first shows it. ever_shown records that first wl_surface.enter; created_at
+      * bounds how long we keep the Android display awake waiting for that first
+@@ -712,6 +720,10 @@ struct display {
+      * Write-once, read from the wayland thread. */
+     std::atomic<bool> seen_activation {false};
+ 
++    /* Some window has an alien_surface: the host is lipstick, which says which
++     * windows are on screen (window::alien_hidden/alien_cover). Write-once. */
++    std::atomic<bool> alien_host {false};
++
+     /* Recursive, plus the owning thread, so request_frame can refuse to call
+      * into the adapter under this lock. */
+     class recursive_mutex_owned {
+-- 
+2.56.1
+

@@ -1,0 +1,40 @@
+From a6b83661f0619c7e7963e903eba5e0b63ea37d9d Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:03:00 +0200
+Subject: [PATCH 3/3] config: let devices leave out the updater
+
+As TARGET_EXCLUDES_SEEDVAULT does for Seedvault: a device sets
+TARGET_EXCLUDES_UPDATER := true before inheriting this file, and gets
+neither Updater nor its init script. cella installs its own guest images.
+
+In cella's guest from build 17.
+
+Change-Id: I863bff18a23a80cba8597e79b1babfcf49edd831
+---
+ config/common.mk | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/config/common.mk b/config/common.mk
+index c3a9eed..5152570 100644
+--- a/config/common.mk
++++ b/config/common.mk
+@@ -152,11 +152,15 @@ PRODUCT_PACKAGES += \
+ endif
+ 
+ PRODUCT_PACKAGES += \
+-    LineageSettingsProvider \
++    LineageSettingsProvider
++
++ifneq ($(TARGET_EXCLUDES_UPDATER),true)
++PRODUCT_PACKAGES += \
+     Updater
+ 
+ PRODUCT_COPY_FILES += \
+     vendor/lineage/prebuilt/common/etc/init/init.lineage-updater.rc:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/init.lineage-updater.rc
++endif
+ 
+ # Config
+ PRODUCT_PACKAGES += \
+-- 
+2.56.1
+

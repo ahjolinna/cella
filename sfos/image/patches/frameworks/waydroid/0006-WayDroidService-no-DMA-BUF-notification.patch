@@ -1,0 +1,42 @@
+From 28b538f9df83e2d852b09068bea23875f3c70a7c Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:02:38 +0200
+Subject: [PATCH 6/6] WayDroidService: no DMA-BUF notification
+
+Without /dev/dma_heap/system WayDroidService posted "Missing DMA-BUF
+support" at every start. waydroid-init has already switched the codecs to
+gralloc buffers by then, and a hybris host's kernel (ION, no DMA-BUF heaps)
+can't add the heap; the notice's link is about desktop kernels. The
+warning stays in the log.
+
+Not in an image yet: cella's guest build 18, untested.
+---
+ services/java/id/waydro/server/WayDroidService.java | 11 ++++-------
+ 1 file changed, 4 insertions(+), 7 deletions(-)
+
+diff --git a/services/java/id/waydro/server/WayDroidService.java b/services/java/id/waydro/server/WayDroidService.java
+index a704ea3..737cc08 100644
+--- a/services/java/id/waydro/server/WayDroidService.java
++++ b/services/java/id/waydro/server/WayDroidService.java
+@@ -193,14 +193,11 @@ public class WayDroidService extends SystemService {
+                 );
+             }
+ 
++            // cella: no notification. waydroid-init has already switched the codecs to gralloc
++            // buffers, and a hybris host's kernel (ION, no DMA-BUF heaps) can't add the heap: the
++            // notice came at every start and its link is about desktop kernels.
+             if (!new File("/dev/dma_heap/system").exists()) {
+-                Log.w(TAG, "DMA-BUF system heap is missing");
+-                showNotification(
+-                    DMABUF_WARN_ID,
+-                    mContext.getString(R.string.dmabuf_missing_title),
+-                    mContext.getString(R.string.dmabuf_missing_msg),
+-                    mContext.getString(R.string.dmabuf_missing_url)
+-                );
++                Log.w(TAG, "DMA-BUF system heap is missing, codecs use gralloc buffers");
+             }
+ 
+             if (SystemProperties.get("ro.hardware.egl").equals("angle") && SystemProperties.get("ro.hardware.vulkan").equals("pastel")) {
+-- 
+2.56.1
+

@@ -1,0 +1,36 @@
+From 97f534e1cd76a620a2f208be7e71dde4497d72d7 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:02:53 +0200
+Subject: [PATCH 4/6] device: leave out LineageOS's updater
+
+cella installs its own guest images; LineageOS's Updater would look for
+LineageOS releases. TARGET_EXCLUDES_UPDATER is vendor/lineage's switch
+(cella's patch 0003 there), set before the Lineage config is inherited.
+
+In cella's guest from build 17.
+---
+ device.mk | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/device.mk b/device.mk
+index 2848a6b..42e8f43 100644
+--- a/device.mk
++++ b/device.mk
+@@ -14,10 +14,12 @@
+ # limitations under the License.
+ #
+ 
+-# cella: no LineageOS AudioFX (Android's sound goes through Sailfish OS) and no Seedvault backup
+-# (vendor/lineage's switch for it is cella's). Set before the Lineage config is inherited below.
++# cella: no LineageOS AudioFX (Android's sound goes through Sailfish OS), no Seedvault backup and
++# no LineageOS updater (cella installs its own images; vendor/lineage's switches for these two are
++# cella's). Set before the Lineage config is inherited below.
+ TARGET_EXCLUDES_AUDIOFX := true
+ TARGET_EXCLUDES_SEEDVAULT := true
++TARGET_EXCLUDES_UPDATER := true
+ 
+ ifeq ($(PRODUCT_IS_ATV),true)
+ # Inherit from atv products.
+-- 
+2.56.1
+

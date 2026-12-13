@@ -1,0 +1,33 @@
+From 38a23aaf485ad0c15682b8e57858e409d5115e4a Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:02:31 +0200
+Subject: [PATCH 4/6] WayDroidService: no Bluetooth test in setprop
+
+WayDroid-ATV's "bt test" commit left setprop logging "hello??????" and
+turning Bluetooth on through the hardware HAL at every call. cella's
+guest has no Bluetooth (Sailfish OS owns it).
+
+In cella's guest from build 17.
+---
+ services/java/id/waydro/server/WayDroidService.java | 5 -----
+ 1 file changed, 5 deletions(-)
+
+diff --git a/services/java/id/waydro/server/WayDroidService.java b/services/java/id/waydro/server/WayDroidService.java
+index c899289..bae9365 100644
+--- a/services/java/id/waydro/server/WayDroidService.java
++++ b/services/java/id/waydro/server/WayDroidService.java
+@@ -1139,11 +1139,6 @@ public class WayDroidService extends SystemService {
+ 
+         @Override
+         public void setprop(String prop, String value) {
+-            Log.e(TAG, "hello??????");
+-            ParcelFileDescriptor a = mWaydroidHardware.enableBluetooth(true);
+-            if (a == null)
+-                Log.e(TAG, String.format("bluetooth: null"));
+-
+             SystemProperties.set(prop, value);
+         }
+ 
+-- 
+2.56.1
+

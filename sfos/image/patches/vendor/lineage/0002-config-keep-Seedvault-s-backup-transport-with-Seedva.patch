@@ -1,0 +1,64 @@
+From 6aab8a0460bc742b9d3b9b5d0b1c340e789493ef Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:03:00 +0200
+Subject: [PATCH 2/3] config: keep Seedvault's backup transport with Seedvault
+
+The common overlay set def_backup_transport to Seedvault's transport on
+every device, also one that leaves Seedvault out (TARGET_EXCLUDES_SEEDVAULT):
+backups then went to a transport that isn't there. The default moves to
+an overlay that is only added with Seedvault, so a device without it keeps
+AOSP's.
+
+In cella's guest from build 17. Data made before keeps the setting it has.
+
+Change-Id: Iac7828648d4c23a1849363fbcd7ffe3f0ad4462b
+---
+ config/common_mobile_full.mk                             | 1 +
+ .../packages/SettingsProvider/res/values/defaults.xml    | 2 --
+ .../packages/SettingsProvider/res/values/defaults.xml    | 9 +++++++++
+ 3 files changed, 10 insertions(+), 2 deletions(-)
+ create mode 100644 overlay/seedvault/frameworks/base/packages/SettingsProvider/res/values/defaults.xml
+
+diff --git a/config/common_mobile_full.mk b/config/common_mobile_full.mk
+index abbafa8..15f9afb 100644
+--- a/config/common_mobile_full.mk
++++ b/config/common_mobile_full.mk
+@@ -22,6 +22,7 @@ endif
+ ifneq ($(TARGET_EXCLUDES_SEEDVAULT),true)
+ PRODUCT_PACKAGES += \
+     Seedvault
++PRODUCT_PACKAGE_OVERLAYS += vendor/lineage/overlay/seedvault
+ endif
+ 
+ ifneq ($(TARGET_EXCLUDES_AUDIOFX),true)
+diff --git a/overlay/common/frameworks/base/packages/SettingsProvider/res/values/defaults.xml b/overlay/common/frameworks/base/packages/SettingsProvider/res/values/defaults.xml
+index 5f0efc8..2fc1743 100644
+--- a/overlay/common/frameworks/base/packages/SettingsProvider/res/values/defaults.xml
++++ b/overlay/common/frameworks/base/packages/SettingsProvider/res/values/defaults.xml
+@@ -19,8 +19,6 @@
+ <resources>
+     <bool name="def_wifi_on">true</bool>
+ 
+-    <string name="def_backup_transport">com.stevesoltys.seedvault.transport.ConfigurableBackupTransport</string>
+-
+     <!-- Initial value for the Settings.Secure.IMMERSIVE_MODE_CONFIRMATIONS setting,
+          which is a comma separated list of packages that no longer need confirmation
+          for immersive mode.
+diff --git a/overlay/seedvault/frameworks/base/packages/SettingsProvider/res/values/defaults.xml b/overlay/seedvault/frameworks/base/packages/SettingsProvider/res/values/defaults.xml
+new file mode 100644
+index 0000000..597d1af
+--- /dev/null
++++ b/overlay/seedvault/frameworks/base/packages/SettingsProvider/res/values/defaults.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <!-- Seedvault's backup transport. Only applied when Seedvault is built
++         (TARGET_EXCLUDES_SEEDVAULT unset), so a device without it keeps AOSP's. -->
++    <string name="def_backup_transport">com.stevesoltys.seedvault.transport.ConfigurableBackupTransport</string>
++</resources>
+-- 
+2.56.1
+

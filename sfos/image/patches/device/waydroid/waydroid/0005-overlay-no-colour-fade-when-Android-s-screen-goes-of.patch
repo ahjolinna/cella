@@ -1,0 +1,30 @@
+From cf8ea0751cde1da72330bdefbc46849e6c91d505 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:02:53 +0200
+Subject: [PATCH 5/6] overlay: no colour fade when Android's screen goes off
+
+With picture covers (hardware/waydroid) Android's screen goes off when its
+window is a cover in Sailfish OS's app switcher, and the card keeps the
+last frame. The colour fade drew that frame black first.
+config_displayColorFadeDisabled turns the fade off.
+
+In cella's guest from build 17.
+---
+ overlay/frameworks/base/core/res/res/values/config.xml | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/overlay/frameworks/base/core/res/res/values/config.xml b/overlay/frameworks/base/core/res/res/values/config.xml
+index 55d4754..f55ce16 100644
+--- a/overlay/frameworks/base/core/res/res/values/config.xml
++++ b/overlay/frameworks/base/core/res/res/values/config.xml
+@@ -36,4 +36,7 @@
+          Android's PulseAudio stream. Android's own volume stays at full, so it doesn't quiet
+          everything first (it sat at 5 of 15 while Sailfish's was at its top). -->
+     <bool name="config_useFixedVolume">true</bool>
++    <!-- No fade to black when Android's screen goes off. Sailfish OS shows the app's last frame on
++         its card in the app switcher (cella's picture covers); a fade would leave it black. -->
++    <bool name="config_displayColorFadeDisabled">true</bool>
+ </resources>
+-- 
+2.56.1
+

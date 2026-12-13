@@ -1,0 +1,104 @@
+From 1f25d2f603b2900a0da76b35c30b2486d492c511 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:02:26 +0200
+Subject: [PATCH 3/6] WayDroidService: closeTask, which ends a closed task's
+ app at once
+
+removeTask alone ends a removed task's processes only once its activities
+have stopped, that is after the next activity went idle: under memory
+pressure ten seconds, a closed game's sound playing all along. IPlatform's
+new closeTask (16th method) removes the task and then kills the app's uid
+for that user, as closing an app does on Sailfish OS. The package is not
+force-stopped, so its alarms and pushes still reach it. Apps of the
+system's own uids (Settings shares system_server's) are left to
+removeTask. hardware/waydroid's task HAL calls it when the host closes a
+card.
+
+In cella's guest from build 17.
+---
+ core/java/id/waydro/waydroid/IPlatform.aidl   |  4 ++
+ .../id/waydro/server/WayDroidService.java     | 48 +++++++++++++++++++
+ 2 files changed, 52 insertions(+)
+
+diff --git a/core/java/id/waydro/waydroid/IPlatform.aidl b/core/java/id/waydro/waydroid/IPlatform.aidl
+index 948cf35..dcc96e7 100644
+--- a/core/java/id/waydro/waydroid/IPlatform.aidl
++++ b/core/java/id/waydro/waydroid/IPlatform.aidl
+@@ -43,4 +43,8 @@ interface IPlatform {
+      * launch, so the two cannot disagree. False means nothing launchable. */
+     boolean showApp(String packageName);
+     void showFullUI();
++
++    /* The host closed the task's window: remove the task and end its app now,
++     * as closing an app does on Sailfish OS. False means no such task. */
++    boolean closeTask(int taskId);
+ }
+diff --git a/services/java/id/waydro/server/WayDroidService.java b/services/java/id/waydro/server/WayDroidService.java
+index 102e515..c899289 100644
+--- a/services/java/id/waydro/server/WayDroidService.java
++++ b/services/java/id/waydro/server/WayDroidService.java
+@@ -41,6 +41,7 @@ import android.os.IBinder;
+ import android.os.Parcel;
+ import android.os.ParcelFileDescriptor;
+ import android.os.PowerManager;
++import android.os.Process;
+ import android.os.RemoteException;
+ import android.os.SystemClock;
+ import android.os.SystemProperties;
+@@ -1310,6 +1311,53 @@ public class WayDroidService extends SystemService {
+             return frontOrLaunch(packageName, "waydroid:showApp");
+         }
+ 
++        /* removeTask alone ends a removed task's processes only once its
++         * activities have stopped, that is after the next activity went idle:
++         * under memory pressure ten seconds, the closed game playing its sound
++         * all along. Its processes go now, as an app closed on Sailfish OS
++         * does, but the package is not force-stopped: its alarms and pushes
++         * still reach it. Apps of the system's own uids (Settings shares
++         * system_server's) are left to removeTask. */
++        @Override
++        public boolean closeTask(int taskId) {
++            String packageName = null;
++            int userId = UserHandle.USER_SYSTEM;
++            try {
++                List<android.app.ActivityManager.RunningTaskInfo> tasks =
++                        ActivityTaskManager.getService().getTasks(MAX_SNAPSHOT_TASKS,
++                                false /* filterOnlyVisibleRecents */,
++                                false /* keepIntentExtra */,
++                                android.view.Display.INVALID_DISPLAY);
++                for (android.app.ActivityManager.RunningTaskInfo t : tasks) {
++                    if (t.taskId != taskId)
++                        continue;
++                    ComponentName base = t.baseActivity != null ? t.baseActivity : t.realActivity;
++                    if (base != null)
++                        packageName = base.getPackageName();
++                    userId = t.userId;
++                    break;
++                }
++                if (!ActivityTaskManager.getService().removeTask(taskId))
++                    return false;
++            } catch (RemoteException e) {
++                Log.w(TAG, "closeTask(" + taskId + "): " + e);
++                return false;
++            }
++            if (packageName == null)
++                return true;
++            try {
++                int appId = UserHandle.getAppId(mPm.getPackageUidAsUser(packageName, userId));
++                if (appId < Process.FIRST_APPLICATION_UID)
++                    return true;
++                android.app.ActivityManager.getService().killUid(appId, userId,
++                        "waydroid:closeTask");
++                Log.i(TAG, "closed task " + taskId + ": ended " + packageName);
++            } catch (NameNotFoundException | RemoteException e) {
++                Log.w(TAG, "closeTask(" + taskId + "): " + packageName + " kept: " + e);
++            }
++            return true;
++        }
++
+         @Override
+         public void showFullUI() {
+             wakeUpDevice("waydroid:showFullUI");
+-- 
+2.56.1
+

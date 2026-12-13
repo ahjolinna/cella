@@ -1,0 +1,239 @@
+From 086560588d648c0289ea17ad463c7d9c087ff772 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:02:13 +0200
+Subject: [PATCH 7/7] task: end a closed card's app at once, and keep its last
+ frames off a new card
+
+Closing a card on Sailfish OS took about ten seconds to end the app under
+memory pressure, a game's sound playing on: removeTask ends a removed
+task's processes only once its activities have stopped. The task HAL's
+removeTask now calls IPlatform.closeTask (frameworks/waydroid), which
+removes the task and ends the app's processes at once; a framework without
+it answers UNKNOWN_TRANSACTION and the plain removeTask follows.
+
+Android reports a task removed when the removal starts, and the app draws
+on until it is gone: its next frames self-healed the forgotten task and
+opened a new card for the app just closed. A removed task's layers now
+open no card for 30 seconds, unless a new task with that ID is created or
+the task comes to the front.
+
+In cella's guest from build 17.
+---
+ hwcomposer/WaydroidWindow.cpp                 |  6 +++
+ hwcomposer/wayland-hwc.cpp                    | 28 ++++++++++++-
+ hwcomposer/wayland-hwc.h                      |  8 ++++
+ interfaces/task/1.0/default/WaydroidTask.cpp  | 15 +++++++
+ .../default/binder-interfaces/IPlatform.cpp   | 39 +++++++++++++++++++
+ .../include/lineageos/waydroid/BpPlatform.h   |  1 +
+ .../include/lineageos/waydroid/IPlatform.h    |  2 +
+ 7 files changed, 98 insertions(+), 1 deletion(-)
+
+diff --git a/hwcomposer/WaydroidWindow.cpp b/hwcomposer/WaydroidWindow.cpp
+index 71b8818..0de1404 100644
+--- a/hwcomposer/WaydroidWindow.cpp
++++ b/hwcomposer/WaydroidWindow.cpp
+@@ -169,6 +169,8 @@ Return<void> WaydroidWindow::taskCreated(uint32_t taskID, const hidl_string& pac
+     std::string tid = std::to_string(taskID);
+     std::scoped_lock lock(mDisplay->windowsMutex);
+     mDisplay->task_events_seen = true;
++    // A new task with a removed one's ID: its layers are its own.
++    mDisplay->clear_task_removed(tid);
+ 
+     auto it = mDisplay->tasks.find(tid);
+     if (it != mDisplay->tasks.end() && it->second.closing) {
+@@ -195,6 +197,9 @@ Return<void> WaydroidWindow::taskRemoved(uint32_t taskID) {
+     mDisplay->task_events_seen = true;
+ 
+     bool had_window = mDisplay->forget_task(tid);
++    /* Removal has only started: the app may draw a while yet, and its layers
++     * must not self-heal the task into a new card. */
++    mDisplay->note_task_removed(tid);
+     ALOGI("taskRemoved %s%s", tid.c_str(), had_window ? ": closed its card" : "");
+     /* hwc_set flushes each frame, but with the display asleep SF posts no
+      * frames and the surface destruction would sit in the send buffer. */
+@@ -216,6 +221,7 @@ Return<void> WaydroidWindow::taskFocusChanged(uint32_t taskID, bool focused) {
+         it = mDisplay->tasks.emplace(tid, task_info{}).first;
+     }
+     if (focused) {
++        mDisplay->clear_task_removed(tid);
+         /* WMS brought the task to front, so it is not going away: a stale
+          * close-pending mark (lost taskRemoved) would refuse its posts and
+          * the relaunched app would never get a card. */
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index d4fb2ee..d29edd2 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -3634,10 +3634,36 @@ wayland_log_handler (const char *format, va_list args)
+     LOG_PRI_VA (ANDROID_LOG_ERROR, "wayland-hwc", format, args);
+ }
+ 
++/* How long a task WMS reported removed keeps its layers from opening a card.
++ * The app is gone well before (closeTask ends it at once), but a framework
++ * without closeTask waits for the app to stop: ten seconds were seen. */
++static constexpr auto kRemovedTaskHold = std::chrono::seconds(30);
++
+ bool display::task_closing(const std::string &tid) {
+     std::scoped_lock lock(windowsMutex);
+     auto it = tasks.find(tid);
+-    return it != tasks.end() && it->second.closing;
++    if (it != tasks.end() && it->second.closing)
++        return true;
++    auto removed = removed_tasks.find(tid);
++    if (removed == removed_tasks.end())
++        return false;
++    if (std::chrono::steady_clock::now() - removed->second < kRemovedTaskHold)
++        return true;
++    removed_tasks.erase(removed);
++    return false;
++}
++
++/* Caller holds windowsMutex. */
++void display::note_task_removed(const std::string &tid) {
++    auto now = std::chrono::steady_clock::now();
++    for (auto it = removed_tasks.begin(); it != removed_tasks.end();)
++        it = now - it->second >= kRemovedTaskHold ? removed_tasks.erase(it) : std::next(it);
++    removed_tasks[tid] = now;
++}
++
++/* Caller holds windowsMutex. */
++void display::clear_task_removed(const std::string &tid) {
++    removed_tasks.erase(tid);
+ }
+ 
+ /* Whether Android's focused task is one the window of window_tid is drawing:
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index 3ac0182..cb20057 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -656,6 +656,14 @@ struct display {
+      * prop/layer heuristics so an unpatched platform jar keeps working. */
+     std::map<std::string, task_info> tasks;
+     bool task_events_seen = false;
++    /* Tasks WMS reported removed (taskRemoved), with when. Android reports the
++     * removal when it starts, and the app goes on drawing until it is gone:
++     * without this its next frames self-healed the forgotten task and opened a
++     * new card for the app just closed. Cleared by taskCreated for the ID, and
++     * by the ID coming to front. Guarded by windowsMutex. */
++    std::map<std::string, std::chrono::steady_clock::time_point> removed_tasks;
++    void note_task_removed(const std::string &tid);
++    void clear_task_removed(const std::string &tid);
+     /* Sequence number of the last taskListSnapshot; for the dump only. */
+     uint32_t task_generation = 0;
+     bool task_closing(const std::string &tid);
+diff --git a/interfaces/task/1.0/default/WaydroidTask.cpp b/interfaces/task/1.0/default/WaydroidTask.cpp
+index 2bd2a54..51a7850 100644
+--- a/interfaces/task/1.0/default/WaydroidTask.cpp
++++ b/interfaces/task/1.0/default/WaydroidTask.cpp
+@@ -73,6 +73,21 @@ Return<void> WaydroidTask::setFocusedTask(uint32_t taskID) {
+ 
+ Return<void> WaydroidTask::removeTask(uint32_t taskID) {
+     bool ret = false;
++    /* The host closed the task's window: WayDroidService removes the task and
++     * ends its app at once (IPlatform.closeTask). A framework without it gets
++     * the plain removeTask, which waits for the app to stop first. */
++    sp<IPlatform> platform = getPlatform();
++    if (platform != nullptr) {
++        auto status = platform->closeTask(static_cast<int32_t>(taskID), &ret);
++        if (status.isOk()) {
++            if (!ret)
++                ALOGW("closeTask(%u): no such task", taskID);
++            return Void();
++        }
++        ALOGW("closeTask(%u) failed (%s), removing the task only", taskID,
++              status.toString8().c_str());
++        ret = false;
++    }
+     sp<IActivityTaskManager> atm = getActivityTaskManager();
+     if (atm != nullptr) {
+         auto status = atm->removeTask(taskID, &ret);
+diff --git a/interfaces/task/1.0/default/binder-interfaces/IPlatform.cpp b/interfaces/task/1.0/default/binder-interfaces/IPlatform.cpp
+index 9d0c93a..7dd99e5 100644
+--- a/interfaces/task/1.0/default/binder-interfaces/IPlatform.cpp
++++ b/interfaces/task/1.0/default/binder-interfaces/IPlatform.cpp
+@@ -17,6 +17,10 @@ IMPLEMENT_META_INTERFACE(Platform, "id.waydro.waydroid.IPlatform")
+   return ::android::binder::Status::fromStatusT(::android::UNKNOWN_TRANSACTION);
+ }
+ 
++::android::binder::Status IPlatformDefault::closeTask(int32_t, bool*) {
++  return ::android::binder::Status::fromStatusT(::android::UNKNOWN_TRANSACTION);
++}
++
+ }  // namespace waydroid
+ 
+ }  // namespace lineageos
+@@ -65,6 +69,41 @@ BpPlatform::BpPlatform(const ::android::sp<::android::IBinder>& _aidl_impl)
+   return _aidl_status;
+ }
+ 
++// cella: IPlatform's 16th method (frameworks/waydroid core/java/id/waydro/waydroid/IPlatform.aidl).
++// A framework without it answers UNKNOWN_TRANSACTION, and the caller falls back to removeTask.
++::android::binder::Status BpPlatform::closeTask(int32_t taskId, bool* _aidl_return) {
++  ::android::Parcel _aidl_data;
++  ::android::Parcel _aidl_reply;
++  ::android::status_t _aidl_ret_status = ::android::OK;
++  ::android::binder::Status _aidl_status;
++  _aidl_ret_status = _aidl_data.writeInterfaceToken(getInterfaceDescriptor());
++  if (((_aidl_ret_status) != (::android::OK))) {
++    goto _aidl_error;
++  }
++  _aidl_ret_status = _aidl_data.writeInt32(taskId);
++  if (((_aidl_ret_status) != (::android::OK))) {
++    goto _aidl_error;
++  }
++  _aidl_ret_status = remote()->transact(::android::IBinder::FIRST_CALL_TRANSACTION + 15 /* closeTask */, _aidl_data, &_aidl_reply);
++  if (((_aidl_ret_status) != (::android::OK))) {
++    goto _aidl_error;
++  }
++  _aidl_ret_status = _aidl_status.readFromParcel(_aidl_reply);
++  if (((_aidl_ret_status) != (::android::OK))) {
++    goto _aidl_error;
++  }
++  if (!_aidl_status.isOk()) {
++    return _aidl_status;
++  }
++  _aidl_ret_status = _aidl_reply.readBool(_aidl_return);
++  if (((_aidl_ret_status) != (::android::OK))) {
++    goto _aidl_error;
++  }
++  _aidl_error:
++  _aidl_status.setFromStatusT(_aidl_ret_status);
++  return _aidl_status;
++}
++
+ }  // namespace waydroid
+ 
+ }  // namespace lineageos
+diff --git a/interfaces/task/1.0/default/binder-interfaces/include/lineageos/waydroid/BpPlatform.h b/interfaces/task/1.0/default/binder-interfaces/include/lineageos/waydroid/BpPlatform.h
+index f4481ea..c5b7d31 100644
+--- a/interfaces/task/1.0/default/binder-interfaces/include/lineageos/waydroid/BpPlatform.h
++++ b/interfaces/task/1.0/default/binder-interfaces/include/lineageos/waydroid/BpPlatform.h
+@@ -15,6 +15,7 @@ public:
+   explicit BpPlatform(const ::android::sp<::android::IBinder>& _aidl_impl);
+   virtual ~BpPlatform() = default;
+   ::android::binder::Status getAppName(const ::android::String16& packageName, ::android::String16* _aidl_return) override;
++  ::android::binder::Status closeTask(int32_t taskId, bool* _aidl_return) override;
+ };  // class BpPlatform
+ 
+ }  // namespace waydroid
+diff --git a/interfaces/task/1.0/default/binder-interfaces/include/lineageos/waydroid/IPlatform.h b/interfaces/task/1.0/default/binder-interfaces/include/lineageos/waydroid/IPlatform.h
+index 979566a..913f65a 100644
+--- a/interfaces/task/1.0/default/binder-interfaces/include/lineageos/waydroid/IPlatform.h
++++ b/interfaces/task/1.0/default/binder-interfaces/include/lineageos/waydroid/IPlatform.h
+@@ -15,12 +15,14 @@ class IPlatform : public ::android::IInterface {
+ public:
+   DECLARE_META_INTERFACE(Platform)
+   virtual ::android::binder::Status getAppName(const ::android::String16& packageName, ::android::String16* _aidl_return) = 0;
++  virtual ::android::binder::Status closeTask(int32_t taskId, bool* _aidl_return) = 0;
+ };  // class IPlatform
+ 
+ class IPlatformDefault : public IPlatform {
+ public:
+   ::android::IBinder* onAsBinder() override;
+   ::android::binder::Status getAppName(const ::android::String16& packageName, ::android::String16* _aidl_return) override;
++  ::android::binder::Status closeTask(int32_t taskId, bool* _aidl_return) override;
+ 
+ };
+ 
+-- 
+2.56.1
+

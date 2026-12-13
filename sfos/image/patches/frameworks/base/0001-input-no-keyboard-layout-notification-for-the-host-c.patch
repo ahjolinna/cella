@@ -1,0 +1,51 @@
+From 54073cadebc03bf51e8df42a5dca32621e88a53d Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:03:05 +0200
+Subject: [PATCH] input: no keyboard layout notification for the host
+ compositor's keyboard
+
+WayDroid's EventHub adds the host Wayland compositor's keyboard as an
+input pipe named wayland_keyboard. It is there at every start, with or
+without a keyboard attached to the host, and with no layout chosen
+Android posted "Configure wayland_keyboard" each time. maybeUpdateNotification
+skips devices named wayland_*, as it skips virtual devices. A layout can
+still be chosen in Settings, Physical keyboard.
+
+Not in an image yet: cella's guest build 18, untested.
+---
+ .../android/server/input/KeyboardLayoutManager.java  | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/input/KeyboardLayoutManager.java b/services/core/java/com/android/server/input/KeyboardLayoutManager.java
+index 109b862cc..97177e373 100644
+--- a/services/core/java/com/android/server/input/KeyboardLayoutManager.java
++++ b/services/core/java/com/android/server/input/KeyboardLayoutManager.java
+@@ -854,7 +854,7 @@ class KeyboardLayoutManager implements InputManager.InputDeviceListener {
+         for (int i = 0; i < mConfiguredKeyboards.size(); i++) {
+             int deviceId = mConfiguredKeyboards.keyAt(i);
+             KeyboardConfiguration config = mConfiguredKeyboards.valueAt(i);
+-            if (isVirtualDevice(deviceId)) {
++            if (isVirtualDevice(deviceId) || isHostCompositorKeyboard(deviceId)) {
+                 continue;
+             }
+             // If we have a keyboard with no selected layouts, we should always show missing
+@@ -1128,6 +1128,16 @@ class KeyboardLayoutManager implements InputManager.InputDeviceListener {
+         return false;
+     }
+ 
++    /**
++     * cella: the keyboard of the host's Wayland compositor (EventHub's "wayland_" input pipes). It
++     * is there at every start, with or without a keyboard attached to the host, and Android asked
++     * for its layout each time. A layout can still be chosen in Settings, Physical keyboard.
++     */
++    private boolean isHostCompositorKeyboard(int deviceId) {
++        final InputDevice device = getInputDevice(deviceId);
++        return device != null && device.getName().startsWith("wayland_");
++    }
++
+     @VisibleForTesting
+     public boolean isVirtualDevice(int deviceId) {
+         VirtualDeviceManagerInternal vdm = LocalServices.getService(
+-- 
+2.56.1
+

@@ -1,0 +1,35 @@
+From cffb6f17c9bf6db6036a0a5334764a44168339e5 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:02:38 +0200
+Subject: [PATCH 5/6] WayDroidService: don't front a home task when showing an
+ app
+
+frontOrLaunch fronts any task whose activities belong to the package.
+Settings' FallbackHome, a home task the composer never shows, is
+com.android.settings too, so showing Settings fronted it and opened
+nothing. Home tasks are skipped; with no other task Settings launches.
+cella 1.6.3-15 works around it by opening Settings by its intent action.
+
+Not in an image yet: cella's guest build 18, untested.
+---
+ services/java/id/waydro/server/WayDroidService.java | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/services/java/id/waydro/server/WayDroidService.java b/services/java/id/waydro/server/WayDroidService.java
+index bae9365..a704ea3 100644
+--- a/services/java/id/waydro/server/WayDroidService.java
++++ b/services/java/id/waydro/server/WayDroidService.java
+@@ -327,6 +327,10 @@ public class WayDroidService extends SystemService {
+                             false /* keepIntentExtra */,
+                             android.view.Display.INVALID_DISPLAY);
+             for (android.app.ActivityManager.RunningTaskInfo t : tasks) {
++                // Not a home task: Settings' FallbackHome is com.android.settings too, and the
++                // composer never shows it, so fronting it would open nothing.
++                if (t.getActivityType() == android.app.WindowConfiguration.ACTIVITY_TYPE_HOME)
++                    continue;
+                 if (packageMatches(t.topActivity, packageName)
+                         || packageMatches(t.realActivity, packageName)
+                         || packageMatches(t.baseActivity, packageName))
+-- 
+2.56.1
+
