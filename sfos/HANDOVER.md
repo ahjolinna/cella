@@ -330,18 +330,18 @@ are in no image yet: they wait for build 18**, which is on hold until the owner 
 | frameworks/waydroid 0002 | publish the display rotation (`waydroid.display_rotation`) for the hwcomposer | 12 |
 | frameworks/waydroid 0003 | `closeTask`, which ends a closed task's app at once (removeTask waited ~10 s for the next idle) | 17 |
 | frameworks/waydroid 0004 | no Bluetooth test in setprop (WayDroid-ATV's "hello??????" and BT on at every call) | 17 |
-| **frameworks/waydroid 0005** | don't front a home task (Settings' FallbackHome) when showing an app | **none: 18** |
-| **frameworks/waydroid 0006** | no "Missing DMA-BUF support" notification (a hybris kernel has ION, no DMA-BUF heaps) | **none: 18** |
-| **frameworks/base 0001** | no keyboard-layout notification for the host compositor's keyboard (wayland_keyboard) | **none: 18** |
+| **frameworks/waydroid 0005** | don't front a home task (Settings' FallbackHome) when showing an app | 19 |
+| **frameworks/waydroid 0006** | no "Missing DMA-BUF support" notification (a hybris kernel has ION, no DMA-BUF heaps) | 19 |
+| **frameworks/base 0001** | no keyboard-layout notification for the host compositor's keyboard (wayland_keyboard) | 19 |
 | device/waydroid 0001 | take the sensors from the host again (HIDL 1.0 in the device manifest + the stub gated by waydroid.stub_sensors_hal) | 13 |
 | device/waydroid 0002 | keep Android's volume at full (config_useFixedVolume): the host owns the volume | 15 |
 | device/waydroid 0003 | leave out Bluetooth, AudioFX, Seedvault and the like: memory on a 4 GB tablet | 16 |
 | device/waydroid 0004 | leave out LineageOS's updater | 17 |
 | device/waydroid 0005 | no colour fade when Android's screen goes off (the cover kept a black frame) | 17 |
-| **device/waydroid 0006** | count the device as set up (DEVICE_PROVISIONED, USER_SETUP_COMPLETE): cella disables the setup wizard, and Settings exited with "Device is not provisioned" | **none: 18** |
+| **device/waydroid 0006** | count the device as set up (DEVICE_PROVISIONED, USER_SETUP_COMPLETE): cella disables the setup wizard, and Settings exited with "Device is not provisioned" | 19 |
 | vendor/lineage 0001 | let devices leave out Seedvault | 16 |
 | vendor/lineage 0002, 0003 | keep Seedvault's backup transport with Seedvault; let devices leave out the updater | 17 |
-| **external/stagefright-plugins 0001** | don't list FFmpeg's AV1 decoder: it decodes nothing on ARM, and YouTube stalled on it for 10–20 s before falling back to VP9 (§7) | **none: 18** |
+| **external/stagefright-plugins 0001** | don't list FFmpeg's AV1 decoder: it decodes nothing on ARM, and YouTube stalled on it for 10–20 s before falling back to VP9 (§7) | 19 |
 
 cella already works around two of them: frameworks/waydroid 0005 since 1.6.3-15 (Settings opens by its
 action) and device 0006 since 1.6.3-16 (cella sets both flags at unlock). So for those two, build 18
@@ -838,7 +838,19 @@ There's no single hog, which is why the session stays warm.
        17), guest hash matches. The window's creation can't be seen in logcat (logd starts later) and
        lipstick logs nothing: the owner checks Settings > cella restart and an app by eye. **Owner 01:00:
        "those 2 things work"** (Settings stays in front after restarting Android; apps show normally).
-       Then guest build 19 (= 18 with the reworked 0008). It has hardware/waydroid 0008 (Settings to
+       Then guest build 19 (= 18 with the reworked 0008).
+     - 01:05 owner: YouTube slow to start, ads audio only, autoplayed next video buffers forever. logcat:
+       YouTube picked c2.ffmpeg.av1.decoder ~50 times (guest 17's list; §7). Interim: build 18/19's
+       media_codecs_ffmpeg_c2.xml (only the AV1 entry removed, diffed) in
+       `/var/lib/waydroid/overlay/vendor/etc/` from Android's next start. Remove both overlay files when
+       cella-images 19 is installed (the image then has the same). Owner 01:10 after restarting Android:
+       "youtube works now".
+     - **Guest build 19** (01:00-01:19, 14 min, 18GiB/50, `logs/build-19.log`): 18 plus the reworked 0008; its
+       hwcomposer is byte-identical to the tested one. cella-images 19 (01:21) is in the port's
+       rpmbuild-cella-images; 17 moved to the port's build/held/ (rollback copy), 18 deleted. **On the
+       tablet since 01:22**, both overlay test files removed. Android ready in 28 s, geometry 1200x2000, no
+       notice reached the bridge (0 "Not posting"), WayDroidService logs "codecs use gralloc buffers", no
+       AV1 entry, device_provisioned=1 user_setup_complete=1. It has hardware/waydroid 0008 (Settings to
      the switcher), stagefright 0001 (AV1) and the four tidy-ups in §4's table. Use the incremental
      command in §4 with the RAM caps of the last full analysis (18GiB/50), then deploy as in §4 and
      restart Android.
