@@ -2,7 +2,8 @@
 
 Written 2026-12-12 for cella 1.6.3-7; §1, §4's patch table, §5, §6 and §7 brought up to date 2026-12-13
 ~17:15 (cella 1.6.3-18, guest build 17); §1, §3, §4 and §7 again ~20:30 (cella 1.6.3-19, the guest
-images as a package, and the port's fresh install image). For the Galaxy Tab S6 Lite 2022 port (gta4xlve, Sailfish OS
+images as a package, and the port's fresh install image); §1 again ~23:00 (the owner's fresh install, cella
+1.6.3-20). For the Galaxy Tab S6 Lite 2022 port (gta4xlve, Sailfish OS
 5.3.0.25, hybris on an Android 17 vendor).
 
 - `README.md` says what cella does for its users.
@@ -20,7 +21,29 @@ images as a package, and the port's fresh install image). For the Galaxy Tab S6 
 
 ## 1. State
 
-**On the tablet (checked 2026-12-13 17:10):**
+**Since ~22:30 the tablet runs the fresh RELEASE install** (0.0.1.202612131730, no root key: I can't log
+in until the owner turns on developer mode and adds a key; the list below "checked 17:10" is the old
+install, gone). The owner's findings on it, and what 1.6.3-20 (commit 4d1cc19, built, in the port's
+local repo, **not installed**: the tablet has 1.6.3-19 from the image) does about them:
+
+- **"cella won't launch", and Settings > cella shows no Android version:** nothing ran `cella init` on a
+  fresh install, so everything stopped at "not initialized" (the wizard's setup too). 1.6.3-20: the
+  container service runs `cella init` itself from the preinstalled images when nothing is set up
+  (`initializer.auto_init`, at its start and in GetAndroidInfo; `ensure_initialized` makes every
+  `cella` command ask it), and reads the version from system.img (mounted read-only in /run) when
+  its saved info is older than the image. Until it is installed: `devel-su cella init` once.
+- **Wizard:** the owner wants cella's step after the network step, an install later when there was
+  no internet, and a way to decline. The wizard has one extension point, before its network step,
+  so the page now *is* the network step (the system's NetworkCheckDialog with the wizard's own
+  texts), and cella's dialog comes after it; both are pushed (a replaced page would destroy the
+  component the next one comes from). "Use Android apps" is on the first page. cella-setup waits
+  for connman ready/online without a limit, retries every 15 min until every chosen app is "on",
+  and leaves `pending` set until then. Parse-checked with qmllint in the builder; only a fresh
+  install shows it for real.
+- **USB offers only "Charging"** (port issue, port HANDOVER §10): `scripts/tablet/usb-diag.sh` in the
+  port collects what's needed.
+
+**The old install (checked 2026-12-13 17:10, before the fresh install):**
 
 - **Packages:**
   - cella 1.6.3-18 and cella-oneback 1.6.3-18 (RPMs).
