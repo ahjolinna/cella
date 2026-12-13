@@ -8,5 +8,8 @@ After=lipstick.service
 
 [Service]
 ExecStart=/usr/bin/cella session
+# If the session crashes in native code (gbinder, dbus-python, GLib), Python prints every thread's
+# stack to the journal first. The cores aren't kept while rich-core's privacy notice is unaccepted.
+Environment=PYTHONFAULTHANDLER=1
 # On SIGTERM the session stops Android's container, which takes a few seconds.
 TimeoutStopSec=60

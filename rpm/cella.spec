@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    18
+Release:    19
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -22,7 +22,10 @@ Requires:   iptables
 Requires:   python3-base
 Requires:   python3-dbus
 Requires:   python3-gobject
-Requires:   python3-gbinder
+# Chum's python3-gbinder "1.3.1+git7" is gbinder-python 1.1.2, which crashes the session on
+# notification images. Ours is the real 1.3.1, with null strings and empty arrays fixed
+# (sfos/HANDOVER.md §5).
+Requires:   python3-gbinder >= 1.3.1+git7+cella1
 # Settings > cella reads and writes the user's settings with dconf.
 Requires:   dconf
 Requires(post): systemd
@@ -149,6 +152,14 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-19
+- Requires python3-gbinder 1.3.1+git7+cella1 or newer. Chum's python3-gbinder "1.3.1+git7" is
+  built from gbinder-python 1.1.2, whose read_byte_array turns the data pointer into a Python
+  object: the session died with SIGSEGV on the first Android notification with an image, a few
+  seconds after every start, and took Android with it.
+- The session unit sets PYTHONFAULTHANDLER=1, so a crash in native code leaves every thread's
+  stack in the journal.
+
 * Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-18
 - Android's sound no longer goes missing after some starts. The PulseAudio bridge passed the audio
   HAL's AUTH packet on without credentials of its own: the kernel adds the sender's only while
