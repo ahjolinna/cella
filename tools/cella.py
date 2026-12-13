@@ -994,6 +994,19 @@ def setup_requests(choices):
     return requests
 
 
+def hidden_notification(package_name, summary, body):
+    """Android's own notices that make no sense on this host, so the bridge doesn't post them:
+    "Missing DMA-BUF support" (a hybris kernel has ION, no DMA-BUF heaps; codecs use gralloc
+    buffers) and "Configure wayland_keyboard" / "wayland_keyboard configured" (the host
+    compositor's keyboard pipe, there at every start). Both come from the system server
+    ("android"); device names and "DMA-BUF" aren't translated, so this holds in every language.
+    Guest build 18 no longer posts them either (frameworks/waydroid 0006, frameworks/base 0001)."""
+    if package_name != "android":
+        return False
+    summary = summary or ""
+    return "wayland_" in summary or "DMA-BUF" in summary or "DMA-BUF" in (body or "")
+
+
 # What `cella setup` is doing, in dconf for Settings > cella: waiting for a network, installing,
 # or waiting to try again after a failure; "" (or unset) when it isn't working on anything.
 SETUP_STATUS = ("network", "installing", "retry")

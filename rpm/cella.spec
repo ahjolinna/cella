@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    22
+Release:    23
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -152,6 +152,11 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-23
+- The notification bridge drops two of Android's own notices that make no sense on this tablet and
+  came at every Android start: "Missing DMA-BUF support" and "Configure wayland_keyboard". Only
+  the system's ("android") notices that name them; any guest image (build 18 stops posting them).
+
 * Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-22
 - Offline at the end of the setup wizard, Android starts once right away, so it and its apps are
   in the app grid; only microG, Aurora Store and F-Droid wait for an internet connection.

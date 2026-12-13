@@ -201,6 +201,20 @@ class ComponentTest(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(cella.download_names("aurora", 1), ["download-aurora-0.apk"])
 
+    def test_hidden_notification(self):
+        hidden = cella.hidden_notification
+        self.assertTrue(hidden("android", "Missing DMA-BUF support",
+                               "DMA-BUF system heap does not exist (or not supported by the kernel), "
+                               "video playback might not work properly"))
+        self.assertTrue(hidden("android", "缺少 DMA-BUF 支援", ""))
+        self.assertTrue(hidden("android", "Configure wayland_keyboard", "Tap to select language and layout"))
+        self.assertTrue(hidden("android", "wayland_keyboard configured", "Keyboard layout set to English (US)"))
+        # Other notices from Android itself, and apps mentioning the words, still go through.
+        self.assertFalse(hidden("android", "Configure USB Keyboard", "Tap to select language and layout"))
+        self.assertFalse(hidden("android", "Storage", ""))
+        self.assertFalse(hidden("org.example.chat", "Configure wayland_keyboard", ""))
+        self.assertFalse(hidden("org.example.news", "Linux news", "DMA-BUF heaps in 6.19"))
+
     def test_setup_waiting_text(self):
         self.assertEqual(cella.setup_waiting_text(["microg", "aurora"]),
                          "microG and Aurora Store are installed once the tablet is online.")
