@@ -303,8 +303,7 @@ sh ~/Projects/sailfishos-gta4xlve/scripts/watch-build.sh cella-build 'cella-a17-
 - `systemimage vendorimage` takes 14–17 min incremental. The full run 4 took 11 h 27 min.
 
 **Image patches** (local commits in the tree, exported to `sfos/image/patches/`; `apply-patches.sh`
-applies them in folder order). "Image": the build that first had it, where the patch says so. **Five
-are in no image yet: they wait for build 18**, which is on hold until the owner asks. The full list,
+applies them in folder order). "Image": the build that first had it, where the patch says so. Since guest build 19 (2026-12-14) every patch is in an image. The full list,
 2026-12-13:
 
 | Patch | Why | Image |
@@ -325,7 +324,7 @@ are in no image yet: they wait for build 18**, which is on hold until the owner 
 | hardware/waydroid 0005 | Waydroid's stub sensors HAL service: the A17 guest had AOSP's example HAL, a fixed accelerometer | 13 |
 | hardware/waydroid 0006 | pause Android while lipstick shows its window as a cover or hides it (picture covers) | 16 |
 | hardware/waydroid 0007 | end a closed card's app at once, and keep its last frame off a new card | 17 |
-| **hardware/waydroid 0008** | the bootstrap full-UI window calibrates without mapping (no buffer) when it isn't kept (`waydroid.background_start`). It mapped for a moment at every start, so lipstick raised it and dropped to the switcher (§5). The first version (no window at all) left the display 0x0: build 18 crashed SurfaceFlinger | **none: 19** |
+| **hardware/waydroid 0008** | the bootstrap full-UI window calibrates without mapping (no buffer) when it isn't kept (`waydroid.background_start`). It mapped for a moment at every start, so lipstick raised it and dropped to the switcher (§5). The first version (no window at all) left the display 0x0: build 18 crashed SurfaceFlinger | 19 |
 | frameworks/waydroid 0001 | WayDroidService keeps its PackageMonitor in a field (A17 holds it weakly → GC'd → no install/remove events) | ≤ 11 |
 | frameworks/waydroid 0002 | publish the display rotation (`waydroid.display_rotation`) for the hwcomposer | 12 |
 | frameworks/waydroid 0003 | `closeTask`, which ends a closed task's app at once (removeTask waited ~10 s for the next idle) | 17 |
