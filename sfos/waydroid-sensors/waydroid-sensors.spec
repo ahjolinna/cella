@@ -5,12 +5,13 @@
 
 Name:       waydroid-sensors
 Version:    0.2.0+git20261027
-Release:    1.cella
+Release:    2.cella
 Summary:    Sensors for Waydroid's Android, from sensorfw
 License:    GPL-3.0-only
 URL:        https://github.com/waydroid/waydroid-sensors
 Source0:    %{name}-%{commit}.tar.gz
 Patch1:     0001-SensorFW-no-device-orientation-event-when-flat.patch
+Patch2:     0002-SensorFW-report-the-current-device-orientation-when-enabled.patch
 BuildRequires: cmake
 BuildRequires: gcc-c++
 BuildRequires: pkgconfig(gio-2.0)
@@ -42,6 +43,11 @@ cd build
 %{_bindir}/waydroid-sensord
 
 %changelog
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 0.2.0+git20261027-2.cella
+- The device orientation is reported as soon as Android enables the sensor: Android's rotation
+  waits for a first event, and sensorfw sends one only on change, so an app started in landscape
+  came up in portrait until the device was turned (also after Android's screen woke).
+
 * Sat Dec 12 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 0.2.0+git20261027-1.cella
 - Upstream 88c3536b (2026-10-27): event timestamps and units fixed, batch() honoured, every
   sample delivered, pressure in hPa, uncalibrated magnetometer fixed.

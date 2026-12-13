@@ -1,0 +1,99 @@
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Subject: [PATCH] SensorFW: report the current device orientation when Android enables it
+
+Android's device orientation sensor is on-change: Android expects its current state as soon as
+it activates the sensor, and its rotation waits for that first event. sensorfw sends an
+orientation only when it changes, so an app started while the device was already in landscape
+came up in portrait until the device was turned. Android also turns the sensor off while its
+screen is off and on again when it wakes. Read sensorfw's current orientation over D-Bus when
+the sensor is enabled and report it, stamped with the current boot time: the stored sample keeps
+the time of the last change, which Android may already have had.
+---
+diff --git a/SensorFW.cpp b/SensorFW.cpp
+index 28e665c..d0c4c2d 100644
+--- a/SensorFW.cpp
++++ b/SensorFW.cpp
+@@ -250,6 +250,9 @@ int SensorFW::EnableSensorEvents(int id) {
+         break;
+     }
+     data->sensorEventEnable[id] = TRUE;
++    // On-change: report the current orientation now that events are enabled.
++    if (id == ID_DEVICE_ORIENTATION)
++        data->orientation_sensor->report_current_orientation();
+ 
+     return 0;
+ }
+diff --git a/sensorfw-core/include/plugins/sensorfw_orientation_sensor.h b/sensorfw-core/include/plugins/sensorfw_orientation_sensor.h
+index ff42eb5..7e2280e 100644
+--- a/sensorfw-core/include/plugins/sensorfw_orientation_sensor.h
++++ b/sensorfw-core/include/plugins/sensorfw_orientation_sensor.h
+@@ -40,6 +40,8 @@ public:
+ 
+     void enable_orientation_events();
+     void disable_orientation_events();
++    // Report sensorfw's current orientation through the handler, stamped now.
++    void report_current_orientation();
+ private:
+     void data_recived_impl();
+ 
+diff --git a/sensorfw-core/plugins/sensorfw_orientation_sensor.cpp b/sensorfw-core/plugins/sensorfw_orientation_sensor.cpp
+index ed93d74..b5d37c5 100644
+--- a/sensorfw-core/plugins/sensorfw_orientation_sensor.cpp
++++ b/sensorfw-core/plugins/sensorfw_orientation_sensor.cpp
+@@ -21,6 +21,7 @@
+ #include <plugins/sensorfw_orientation_sensor.h>
+ 
+ #include <stdexcept>
++#include <time.h>
+ 
+ namespace
+ {
+@@ -61,6 +62,48 @@ void waydroid::core::SensorfwOrientationSensor::disable_orientation_events()
+         }).get();
+ }
+ 
++/* sensorfw sends an orientation only when it changes, and Android's device
++ * orientation sensor is on-change: Android expects its current state as soon as
++ * it activates it, and waits for that first event before it rotates. Without it
++ * an app started in landscape came up in portrait until the device was turned.
++ * Read the current orientation from sensorfw and report it, stamped now: the
++ * stored sample keeps the time of the last change, which may be one Android has
++ * already had. */
++void waydroid::core::SensorfwOrientationSensor::report_current_orientation()
++{
++    dbus_event_loop.enqueue(
++        [this]
++        {
++            int constexpr timeout_ms = 1000;
++            g_autoptr(GError) err = NULL;
++            GVariant *result = g_dbus_connection_call_sync(
++                    dbus_connection,
++                    "com.nokia.SensorService",
++                    "/SensorManager/orientationsensor",
++                    "local.OrientationSensor",
++                    "orientation",
++                    NULL,
++                    G_VARIANT_TYPE("((tu))"),
++                    G_DBUS_CALL_FLAGS_NONE,
++                    timeout_ms,
++                    NULL,
++                    &err);
++            if (!result) {
++                GINFO("Current orientation unavailable: %s", err ? err->message : "?");
++                return;
++            }
++            guint64 changed_us = 0;
++            guint32 orientation = 0;
++            g_variant_get(result, "((tu))", &changed_us, &orientation);
++            g_variant_unref(result);
++
++            struct timespec now;
++            clock_gettime(CLOCK_BOOTTIME, &now);
++            uint64_t const now_us = (uint64_t)now.tv_sec * 1000000ULL + now.tv_nsec / 1000;
++            handler(PoseData(now_us, static_cast<PoseData::Orientation>(orientation)));
++        }).get();
++}
++
+ void waydroid::core::SensorfwOrientationSensor::data_recived_impl()
+ {
+     std::vector<PoseData> values;
