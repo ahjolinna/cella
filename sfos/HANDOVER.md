@@ -52,6 +52,12 @@ what 1.6.3-20 (4d1cc19) and -21 (acc4afc) do about them:
   `/apps/cella/setup/status` (network/installing/retry), which Settings > cella shows under "Android
   is", and posts a notification while offline (id in `/apps/cella/setup/notification`, closed when
   done). Tested on the tablet with the network check faked offline for three checks.
+- **"Missing DMA-BUF support" / "Configure wayland_keyboard" at every Android start** (owner, 23:40):
+  1.6.3-23 (b7b30e6, installed 23:45) drops them in the notification bridge
+  (`tools.cella.hidden_notification`: package "android" and "wayland_" in the title or "DMA-BUF" in
+  title/text; also catches "wayland_keyboard configured"). Tested with guest 17: all three dropped.
+  The owner chose both fixes: guest build 18 was started 23:41 (18GiB/50, `logs/build-18.log`, RAM
+  guard `logs/watch-cella-build-18.log` in the port), then cella-images 18 and one image rebuild.
 - **USB offers only "Charging"**: the debug image's USB fallback (port HANDOVER §10); fixed in the port.
 
 **The old install (checked 2026-12-13 17:10, before the fresh install):**
@@ -811,7 +817,7 @@ There's no single hog, which is why the session stays warm.
        - Upstream Waydroid's own handling of host codecs on Halium was not searched; do that before
          writing step 3.
 
-  4. **Guest build 18** (on hold until the owner asks). It has hardware/waydroid 0008 (Settings to
+  4. **Guest build 18** (the owner asked 2026-12-13 23:40; started 23:41). It has hardware/waydroid 0008 (Settings to
      the switcher), stagefright 0001 (AV1) and the four tidy-ups in §4's table. Use the incremental
      command in §4 with the RAM caps of the last full analysis (18GiB/50), then deploy as in §4 and
      restart Android.
