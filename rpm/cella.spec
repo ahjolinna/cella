@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    21
+Release:    22
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -152,6 +152,14 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-22
+- Offline at the end of the setup wizard, Android starts once right away, so it and its apps are
+  in the app grid; only microG, Aurora Store and F-Droid wait for an internet connection.
+  (Android itself was already set up offline: `cella setup` asks the container service first.)
+- While the wizard's choices wait, Settings > cella says so under "Android is": waiting for an
+  internet connection, installing, or trying again every 15 minutes. A notification says it too
+  while there's no connection, and goes once everything is installed.
+
 * Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-21
 - The setup wizard's microG and Aurora Store install together: their downloads had the same file
   name, and the wizard's setup runs both at once, so Aurora's check read microG's bytes ("the

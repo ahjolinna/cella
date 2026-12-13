@@ -5,12 +5,19 @@
 The wizard's page (sfos/wizard) writes the choices under /apps/cella/setup/ and starts this.
 cella-boot.service starts it again at each login until it is done.
 
+Android itself needs no network: `cella setup` asks the container service first (tools.main's
+ensure_initialized), which sets Android up from the preinstalled images. When the tablet is
+offline (the wizard lets the user skip the network), Android is started once right away, so it
+and its apps are in the app grid, and only the downloads wait.
+
 The container service installs what the user chose (store_manager): microG's defaults for its
-online services, then microG, Aurora Store and F-Droid. This waits for a network first: the wizard
-lets the user skip it. Whatever isn't installed is tried again RETRY_SECONDS later, and the
-request stays (pending) until all of it is, so cella-boot picks it up again at the next login.
-Then it starts Android once, so the apps show up in the app grid. Android stops again by itself
-once it has been idle for a while.
+online services, then microG, Aurora Store and F-Droid. Whatever isn't installed is tried again
+RETRY_SECONDS later, and the request stays (pending) until all of it is, so cella-boot picks it
+up again at the next login. Then it starts Android once (if it isn't running), so the apps show
+up in the app grid. Android stops again by itself once it has been idle for a while.
+
+/apps/cella/setup/status tells Settings > cella what it is doing (tools.cella.SETUP_STATUS), and
+a notification says so while it waits for a network.
 """
 import logging
 import subprocess
@@ -28,6 +35,57 @@ NETWORK_POLL_SECONDS = 30
 RETRY_SECONDS = 15 * 60
 
 
+def _set_status(status):
+    subprocess.run(["dconf", "write", tools.cella.SETUP_PATH + "status", "'{}'".format(status)],
+                   check=False)
+
+
+def _notifications():
+    return dbus.Interface(dbus.SessionBus().get_object("org.freedesktop.Notifications",
+                                                       "/org/freedesktop/Notifications"),
+                          "org.freedesktop.Notifications")
+
+
+def _notify_waiting(names):
+    """A notification for the wait; its id goes to dconf, so the next login replaces it."""
+    try:
+        old = int(tools.cella.parse_gvariant(
+            subprocess.run(["dconf", "read", tools.cella.SETUP_PATH + "notification"],
+                           capture_output=True, text=True).stdout) or 0)
+    except (TypeError, ValueError, OSError):
+        old = 0
+    try:
+        nid = int(_notifications().Notify(
+            "cella", dbus.UInt32(old), "", "Android apps",
+            tools.cella.setup_waiting_text(names), dbus.Array([], signature="s"),
+            dbus.Dictionary({}, signature="sv"), dbus.Int32(-1)))
+    except dbus.DBusException as err:
+        logging.debug("Notification: %s", err)
+        return
+    subprocess.run(["dconf", "write", tools.cella.SETUP_PATH + "notification", "uint32 {}".format(nid)],
+                   check=False)
+
+
+def _close_notification():
+    out = subprocess.run(["dconf", "read", tools.cella.SETUP_PATH + "notification"],
+                         capture_output=True, text=True).stdout
+    try:
+        nid = int(tools.cella.parse_gvariant(out) or 0)
+    except (TypeError, ValueError):
+        nid = 0
+    if nid:
+        try:
+            _notifications().CloseNotification(dbus.UInt32(nid))
+        except dbus.DBusException as err:
+            logging.debug("Notification: %s", err)
+    subprocess.run(["dconf", "reset", tools.cella.SETUP_PATH + "notification"], check=False)
+
+
+def _start_android():
+    subprocess.run(["systemctl", "--user", "start", "--no-block", "cella-session.service"],
+                   check=False)
+
+
 def _network_state():
     try:
         manager = dbus.Interface(dbus.SystemBus().get_object("net.connman", "/"),
@@ -38,11 +96,13 @@ def _network_state():
         return ""
 
 
-def _wait_online():
+def _wait_online(names):
     """Until connman has a connection, however long that takes."""
     if tools.cella.network_up(_network_state()):
         return
     logging.info("Waiting for a network connection")
+    _set_status("network")
+    _notify_waiting(names)
     while not tools.cella.network_up(_network_state()):
         time.sleep(NETWORK_POLL_SECONDS)
     logging.info("Online")
@@ -81,6 +141,8 @@ def _container():
 
 
 def _wait(container, names):
+    if not names:
+        return
     deadline = time.monotonic() + WAIT_SECONDS
     while names and time.monotonic() < deadline:
         try:
@@ -106,12 +168,18 @@ def setup(args):
         return
     requests = tools.cella.setup_requests(choices)
     wanted = [request[1] for request in requests if request[0] == "component"]
+    if wanted and not tools.cella.network_up(_network_state()):
+        # Offline: Android (already set up, see above) now, the downloads later.
+        logging.info("Offline: starting Android now; %s once online", ", ".join(wanted))
+        _start_android()
     services_done = False
     while True:
         if wanted:
-            _wait_online()
+            _wait_online(wanted)
+        _set_status("installing")
         container = _container()
         if container is None:
+            _set_status("")
             return  # pending stays: the next login tries again
         for request in requests:
             if request[0] != "services" or services_done:
@@ -136,8 +204,12 @@ def setup(args):
             break
         logging.warning("Not set up yet: %s; trying again in %d minutes",
                         ", ".join(missing) or "microG's services", RETRY_SECONDS // 60)
+        _set_status("retry")
         time.sleep(RETRY_SECONDS)
     subprocess.run(["dconf", "write", tools.cella.SETUP_PATH + "pending", "false"], check=False)
+    _set_status("")
+    _close_notification()
+    # Already running (started offline, or by the user): what was installed counts from
+    # Android's next start, and Settings > cella says so.
     logging.info("Setup done; starting Android once")
-    subprocess.run(["systemctl", "--user", "start", "--no-block", "cella-session.service"],
-                   check=False)
+    _start_android()

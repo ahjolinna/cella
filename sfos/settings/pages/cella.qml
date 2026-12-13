@@ -51,6 +51,51 @@ Page {
             : "stopped"
     readonly property bool transitioning: androidState === "starting" || androidState === "stopping"
 
+    // The setup wizard's choices that `cella setup` hasn't finished (tools/actions/setup_manager.py).
+    ConfigurationValue {
+        id: setupPending
+        key: "/apps/cella/setup/pending"
+        defaultValue: false
+    }
+
+    ConfigurationValue {
+        id: setupStatus
+        key: "/apps/cella/setup/status"
+        defaultValue: ""
+    }
+
+    ConfigurationValue { id: setupMicrog; key: "/apps/cella/setup/microg"; defaultValue: false }
+    ConfigurationValue { id: setupAurora; key: "/apps/cella/setup/aurora"; defaultValue: false }
+    ConfigurationValue { id: setupFdroid; key: "/apps/cella/setup/fdroid"; defaultValue: false }
+
+    // "microG and Aurora Store", from the wizard's choices.
+    readonly property string setupNames: {
+        var names = []
+        if (setupMicrog.value)
+            names.push(qsTr("microG"))
+        if (setupAurora.value)
+            names.push(qsTr("Aurora Store"))
+        if (setupFdroid.value)
+            names.push(qsTr("F-Droid"))
+        if (names.length > 1)
+            return qsTr("%1 and %2").arg(names.slice(0, -1).join(", ")).arg(names[names.length - 1])
+        return names.length ? names[0] : ""
+    }
+    readonly property string setupText: {
+        if (!setupPending.value || setupNames === "")
+            return ""
+        if (setupStatus.value === "network")
+            return qsTr("From the setup wizard: %1 need an internet connection. They are downloaded "
+                        + "and installed once the tablet is online.").arg(setupNames)
+        if (setupStatus.value === "installing")
+            return qsTr("From the setup wizard: installing %1…").arg(setupNames)
+        if (setupStatus.value === "retry")
+            return qsTr("From the setup wizard: %1 could not all be installed yet. cella tries again "
+                        + "every 15 minutes.").arg(setupNames)
+        return qsTr("From the setup wizard: %1 are still to be installed; this goes on after the "
+                    + "next login.").arg(setupNames)
+    }
+
     ConfigurationValue {
         id: keepRunning
         key: "/apps/cella/keep_running"
@@ -352,6 +397,16 @@ Page {
                      : androidState === "starting" ? qsTr("starting")
                      : androidState === "stopping" ? qsTr("stopping")
                      : qsTr("stopped")
+            }
+
+            Label {
+                visible: setupText !== ""
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.highlightColor
+                text: setupText
             }
 
             SectionHeader {

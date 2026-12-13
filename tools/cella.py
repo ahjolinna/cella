@@ -994,6 +994,21 @@ def setup_requests(choices):
     return requests
 
 
+# What `cella setup` is doing, in dconf for Settings > cella: waiting for a network, installing,
+# or waiting to try again after a failure; "" (or unset) when it isn't working on anything.
+SETUP_STATUS = ("network", "installing", "retry")
+
+
+def setup_waiting_text(names):
+    """The notification's text while the setup waits for a network: "microG and Aurora Store are
+    installed once the tablet is online." """
+    labels = [COMPONENTS[name]["name"] if name in COMPONENTS else name for name in names]
+    if len(labels) > 1:
+        labels = [", ".join(labels[:-1]) + " and " + labels[-1]]
+    verb = "are" if len(names) > 1 else "is"
+    return "{} {} installed once the tablet is online.".format(labels[0] if labels else "Android apps", verb)
+
+
 def preinstalled_images(paths):
     """The first folder with both a system and a vendor image (the cella-images package's, or the
     owner's own copy in /etc/waydroid-extra/images), or None."""

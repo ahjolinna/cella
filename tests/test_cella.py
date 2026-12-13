@@ -201,6 +201,18 @@ class ComponentTest(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(cella.download_names("aurora", 1), ["download-aurora-0.apk"])
 
+    def test_setup_waiting_text(self):
+        self.assertEqual(cella.setup_waiting_text(["microg", "aurora"]),
+                         "microG and Aurora Store are installed once the tablet is online.")
+        self.assertEqual(cella.setup_waiting_text(["microg", "aurora", "fdroid"]),
+                         "microG, Aurora Store and F-Droid are installed once the tablet is online.")
+        self.assertEqual(cella.setup_waiting_text(["fdroid"]),
+                         "F-Droid is installed once the tablet is online.")
+        # Settings shows the same states the setup writes.
+        page = (_PATH.parents[1] / "sfos" / "settings" / "pages" / "cella.qml").read_text()
+        for status in cella.SETUP_STATUS:
+            self.assertIn('setupStatus.value === "{}"'.format(status), page)
+
     def test_network_up(self):
         for state in ("ready", "online"):
             self.assertTrue(cella.network_up(state))
