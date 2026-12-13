@@ -1,7 +1,8 @@
 # cella on Sailfish OS: handover
 
 Written 2026-12-12 for cella 1.6.3-7; §1, §4's patch table, §5, §6 and §7 brought up to date 2026-12-13
-~17:15 (cella 1.6.3-18, guest build 17). For the Galaxy Tab S6 Lite 2022 port (gta4xlve, Sailfish OS
+~17:15 (cella 1.6.3-18, guest build 17); §1, §3, §4 and §7 again ~20:30 (cella 1.6.3-19, the guest
+images as a package, and the port's fresh install image). For the Galaxy Tab S6 Lite 2022 port (gta4xlve, Sailfish OS
 5.3.0.25, hybris on an Android 17 vendor).
 
 - `README.md` says what cella does for its users.
@@ -10,7 +11,9 @@ Written 2026-12-12 for cella 1.6.3-7; §1, §4's patch table, §5, §6 and §7 b
 - The findings in the order they were made, with causes and the searches done before each fix, are in
   the port's notes: `~/Projects/sailfishos-gta4xlve/notes/research.md`, section "cella … on gta4xlve",
   items 1–36. Most of 2026-12-13's findings are written up only here (§5, §7).
-- The port itself has `~/Projects/sailfishos-gta4xlve/HANDOVER.md`.
+- The port itself has `~/Projects/sailfishos-gta4xlve/HANDOVER.md`. Since 2026-12-13 evening the port
+  lives on the archive HDD; the `~/Projects` path
+  is a symlink to it.
 - The host's codec packages (ffmpeg with every decoder, x264/x265/dav1d, gst-plugins-ugly) are a separate
   project: `~/Projects/SFOS/sfos-codecs/HANDOVER.md`.
 - **Where to start next time:** `~/Projects/SFOS/NEXT-SESSION.md`.
@@ -67,6 +70,20 @@ Written 2026-12-12 for cella 1.6.3-7; §1, §4's patch table, §5, §6 and §7 b
 - **Then: "Angry Birds 2 doesnt launch anymore".** Every Android start died a few seconds in. Cause:
   §5, first trap; fixed 18:09. The owner's own retest of the game is still to come.
 
+- With python3-gbinder 1.3.1+git7+cella1 (2026-12-13 ~18:30): "Angry Birds 2 works now".
+
+**In the port's fresh install image, built 2026-12-13 20:16 and not flashed yet**
+(`Sailfish_OS-5.3.0.25-gta4xlveu-0.0.1.202612131730[-PRIVATE-DEBUG].zip`):
+
+- cella and cella-oneback 1.6.3-19: requires our python3-gbinder, fault handler in the session.
+- cella-images 17-1: guest build 17 (the same files as on the tablet) in
+  `/usr/share/waydroid-extra/images`, so Android works on first boot (§4, "The guest images as a
+  package").
+- python3-gbinder 1.3.1+git7+cella1 and waydroid-sensors 2.cella.
+- Not in it: the hardware-codec test overlay (it lives in `/var/lib/waydroid/overlay`, §7 step 2),
+  and the owner's Android apps and data. **A fresh install wipes /home, and with it Android's data
+  (`~/.local/share/waydroid`) and the apps' progress.**
+
 **Reported by the owner on 2026-12-13, each followed up in §7:**
 
 - YouTube is capped at 720p and slow to start a video.
@@ -79,18 +96,16 @@ sit in the owner's Events: swipe it.
 
 **Git:**
 
-- Local branch `cella`, made from `main` = upstream Waydroid a1a1936 (`UPSTREAM`). The latest commits:
-  - 8339f76 cella: Android's sound after every start (1.6.3-18)
-  - 8763666 image: covers, closing cards, fewer notifications, setup flags (builds 16–18)
-  - ce3ff7e HANDOVER: covers, video, YouTube, microG and setup findings
-- **Uncommitted (2026-12-13 afternoon):**
-  - this file;
-  - `sfos/waydroid-sensors/`: spec Release 2.cella and patch 0002 (installed on the tablet);
-  - `sfos/image/patches/hardware/waydroid/0008-…` and
-    `sfos/image/patches/external/stagefright-plugins/0001-…` (new folder);
-  - `sfos/hwcodec-test/`: copies of the live codec test's own files (§7). These are throwaway, not
-    for committing.
-  - Commit them only when the owner asks.
+- Local branch `cella`, made from `main` = upstream Waydroid a1a1936 (`UPSTREAM`). Everything was
+  committed on the owner's request (2026-12-13 evening). The latest commits:
+  - 9048799 image: package the guest images as cella-images
+  - 1cf9fd9 HANDOVER: host codecs, sensors, the gbinder crash, image patch table
+  - 918c57c cella: require our python3-gbinder, fault handler in the session (1.6.3-19)
+  - 47b2731 hwcodec-test: the files of the host Qualcomm Codec2 test (throwaway, §7)
+  - e16b03e image: full-UI window only when kept, no FFmpeg AV1 decoder (build 18)
+  - b7a1eae waydroid-sensors: report the orientation when Android enables it (2.cella)
+- Waydroid's `.gitignore` ignores `*.spec` (PyInstaller). Our specs are tracked anyway: add a new one
+  with `git add -f`.
 - The guest tree's local commits (cella-android/android) are all exported to `sfos/image/patches/`
   (§4).
 - `origin` is github.com/waydroid/waydroid: **never push there**.
@@ -309,6 +324,15 @@ tar cf - -C $O system.img vendor.img | dssh 'd=/home/waydroid/cella-images; mkdi
 
 The first time on a device, run `cella init -f` with the images in `/etc/waydroid-extra/images`; it picks
 HALIUM_17 by itself.
+
+**The guest images as a package** (2026-12-13): `sh sfos/image/build-rpm.sh <build> [out folder]
+[rpm folder]` packs out/'s system.img and vendor.img as `cella-images-<build>-1.noarch.rpm` (80 s;
+rpmbuild in the port's aarch64 builder, uncompressed payload, 1.6 GB). It installs to
+`/usr/share/waydroid-extra/images`, cella's second preinstalled-images folder. `/etc/waydroid-extra/images`
+is looked at first, so a newer build copied (or linked) there by hand takes over without removing the
+package. The port's pattern requires cella-images; its build puts the RPM in the port's
+`build/rpmbuild-cella-images/RPMS`, which `update-local-repo.sh` collects. For a new guest build,
+rebuild the package with the new number before the next image.
 
 ## 5. Traps (each one cost time)
 
@@ -760,13 +784,12 @@ There's no single hog, which is why the session stays warm.
      - Build 18 drops the AV1 entry from the guest's list. If the test overlay is still in place, its
        own list (a copy of the old guest list without AV1) is then stale: replace it by step 3.
 
-  5. **Session SIGSEGVs: solved 18:09** (§5, first trap: Chum's python3-gbinder was 1.1.2). Left
-     to do:
-     - make the faulthandler permanent in cella: `Environment=PYTHONFAULTHANDLER=1` in
-       `sfos/systemd/cella-session.service`; the trace then goes to the journal;
-     - have cella's RPM require `python3-gbinder >= 1.3.1+git7+cella1`, or at least warn about a
-       1.1.x module;
-     - commit the gbinder-python branch, when the owner asks.
+  5. **Session SIGSEGVs: solved 18:09** (§5, first trap: Chum's python3-gbinder was 1.1.2). The
+     owner confirmed Angry Birds 2 works. Done in 1.6.3-19 (in the fresh image; the tablet still has
+     1.6.3-18 with the runtime drop-in until a reboot): the session unit sets
+     `PYTHONFAULTHANDLER=1`, and the RPM requires `python3-gbinder >= 1.3.1+git7+cella1`. The
+     gbinder-python branch is committed (31821b9, tag 1.3.1+git7+cella1). Telling Chum is the
+     owner's call.
 
   6. **Codec packages for the host** (`~/Projects/SFOS/sfos-codecs`, own HANDOVER):
      ffmpeg 8.1.2 with every decoder plus x264/x265/dav1d, gst-plugins-ugly and gst-plugins-bad-extra
