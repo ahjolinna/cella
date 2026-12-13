@@ -1,0 +1,44 @@
+From a804263907887b3005f43cd900f78027239eba57 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:36:27 +0200
+Subject: [PATCH] codec2: don't list the AV1 decoder
+
+FFmpeg's own AV1 decoder only drives hardware (VA-API: "Your platform
+doesn't support hardware accelerated AV1 decoding"), and libdav1d is off
+in the arm64 build (!CONFIG_LIBDAV1D), so on ARM c2.ffmpeg.av1.decoder
+decodes nothing: after the first packet fails it re-initialises and then
+has lost the sequence header. Listed, it counted as a hardware decoder,
+so YouTube chose AV1 for every video and its player sat stuck ("buffer
+full") about ten seconds before restarting with VP9. Without it YouTube
+uses VP9 from the start.
+
+Not in an image yet: cella's guest build 18, untested.
+---
+ codec2/media_codecs_ffmpeg_c2.xml | 11 ++++-------
+ 1 file changed, 4 insertions(+), 7 deletions(-)
+
+diff --git a/codec2/media_codecs_ffmpeg_c2.xml b/codec2/media_codecs_ffmpeg_c2.xml
+index 8748f45..5448173 100644
+--- a/codec2/media_codecs_ffmpeg_c2.xml
++++ b/codec2/media_codecs_ffmpeg_c2.xml
+@@ -93,13 +93,10 @@
+             <Feature name="adaptive-playback" />
+             <Feature name="low-latency" />
+         </MediaCodec>
+-        <MediaCodec name="c2.ffmpeg.av1.decoder"   type="video/av01">
+-            <Alias name="OMX.ffmpeg.av1.decoder" />
+-            <Limit name="size" min="2x2" max="2048x2048" />
+-            <Limit name="alignment" value="2x2" />
+-            <Feature name="adaptive-playback" />
+-            <Feature name="low-latency" />
+-        </MediaCodec>
++        <!-- cella: no AV1. FFmpeg's own AV1 decoder only drives hardware (VA-API), and libdav1d
++             is off in the arm64 build, so on ARM it decodes nothing. Listed, it was taken for a
++             hardware decoder: YouTube chose AV1 and its player sat stuck about ten seconds
++             before falling back to VP9. -->
+         <MediaCodec name="c2.ffmpeg.h263.decoder"   type="video/3gpp">
+             <Alias name="OMX.ffmpeg.h263.decoder" />
+             <Limit name="size" min="2x2" max="2048x2048" />
+-- 
+2.56.1
+
