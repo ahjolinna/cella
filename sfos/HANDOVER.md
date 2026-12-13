@@ -23,8 +23,11 @@ images as a package, and the port's fresh install image); §1 again ~23:00 (the 
 
 **Since ~22:30 the tablet runs the fresh RELEASE install** (0.0.1.202612131730, no root key: I can't log
 in until the owner turns on developer mode and adds a key; the list below "checked 17:10" is the old
-install, gone). The owner's findings on it, and what 1.6.3-20 (commit 4d1cc19, built, in the port's
-local repo, **not installed**: the tablet has 1.6.3-19 from the image) does about them:
+install, gone). It is the **PRIVATE-DEBUG** zip after all (owner confirmed), so root SSH works over
+Wi-Fi with the port's key (host key from the owner's `~/.ssh/known_hosts`). **cella 1.6.3-21 is
+installed (23:20)** and did the whole fresh-install path: set Android up by itself, installed microG
+and Aurora from the owner's waiting wizard choices, started Android once. The owner's findings, and
+what 1.6.3-20 (4d1cc19) and -21 (acc4afc) do about them:
 
 - **"cella won't launch", and Settings > cella shows no Android version:** nothing ran `cella init` on a
   fresh install, so everything stopped at "not initialized" (the wizard's setup too). 1.6.3-20: the
@@ -40,8 +43,10 @@ local repo, **not installed**: the tablet has 1.6.3-19 from the image) does abou
   for connman ready/online without a limit, retries every 15 min until every chosen app is "on",
   and leaves `pending` set until then. Parse-checked with qmllint in the builder; only a fresh
   install shows it for real.
-- **USB offers only "Charging"** (port issue, port HANDOVER §10): `scripts/tablet/usb-diag.sh` in the
-  port collects what's needed.
+- **microG and Aurora failed together** (found on the tablet with 1.6.3-20): both jobs downloaded to
+  `download-0.apk`, and the wizard's setup runs them at once. 1.6.3-21: `tools.cella.download_names`
+  puts the component in the name. Settings installs one at a time and never hit it.
+- **USB offers only "Charging"**: the debug image's USB fallback (port HANDOVER §10); fixed in the port.
 
 **The old install (checked 2026-12-13 17:10, before the fresh install):**
 
