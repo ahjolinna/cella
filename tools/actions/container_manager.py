@@ -419,6 +419,19 @@ class DbusContainerManager(dbus.service.Object):
         return not tools.cella.home_in_front(result.stdout.decode(errors="replace"))
 
     @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='b')
+    def AnyAppOpen(self):
+        """Whether an Android app, any app, is in front: the session runs while one is."""
+        # As AppAlive: a frozen Android has no open window and changes nothing until it thaws.
+        if helpers.lxc.status(self.args) == "FROZEN":
+            return True
+        result = helpers.lxc.attach_exec(
+            self.args, ["/system/bin/sh", "-c", tools.cella.ANY_APP_FRONT_SCRIPT], capture=True)
+        if result is None or result.returncode != 0:
+            return False
+        return not tools.cella.home_in_front(result.stdout.decode(errors="replace"))
+
+    @helpers.logging.log_exceptions
     @dbus.service.method("id.waydro.ContainerManager", in_signature='s', out_signature='b',
                          sender_keyword="sender", connection_keyword="conn")
     def RemoveApp(self, package, sender, conn):

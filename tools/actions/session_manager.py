@@ -104,12 +104,7 @@ class DbusSessionManager(dbus.service.Object):
         if not tools.cella.valid_package(package):
             logging.error("Not a package name: {}".format(package))
             return
-        previous = self.package
-        if previous and previous != package:
-            try:
-                tools.helpers.ipc.DBusContainerService().ForceStop(previous)
-            except dbus.DBusException as err:
-                logging.info("Could not stop %s: %s", previous, err)
+        # The app opened before stays open, with its card: each Android app has one.
         foreground_request = package
         if self.idle_id is not None:
             GLib.source_remove(self.idle_id)
@@ -129,7 +124,15 @@ class DbusSessionManager(dbus.service.Object):
             return False
         alive = False
         try:
-            alive = bool(tools.helpers.ipc.DBusContainerService().AppAlive(package))
+            container = tools.helpers.ipc.DBusContainerService()
+            try:
+                # Any app: the one opened last may be closed while others are open.
+                alive = bool(container.AnyAppOpen())
+            except dbus.DBusException as err:
+                if err.get_dbus_name() != "org.freedesktop.DBus.Error.UnknownMethod":
+                    raise
+                # A container service from before AnyAppOpen (not restarted since an update).
+                alive = bool(container.AppAlive(package))
         except dbus.DBusException:
             alive = False
         seen, misses, action = tools.cella.watch_tick(
@@ -139,7 +142,7 @@ class DbusSessionManager(dbus.service.Object):
         if action == "stop":
             self.package = None
             self.watch_id = None
-            logging.info("{} is closed".format(package))
+            logging.info("No Android app is open ({} was the last opened)".format(package))
             self._idle()
             return False
         return True

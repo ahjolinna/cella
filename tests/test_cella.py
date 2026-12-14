@@ -883,6 +883,11 @@ class PolicyTest(unittest.TestCase):
             "topResumedActivity=ActivityRecord{7a u0 org.fdroid.fdroid/.views.main.MainActivity} t8}"))
         # no line (nothing resumed yet, or the dump failed): the process check decides
         self.assertFalse(cella.home_in_front(""))
+        # Android 17, as the session's any-app check sees it
+        self.assertFalse(cella.home_in_front(
+            "    topResumedActivity=ActivityRecord{165102234 u0 org.mozilla.focus/.activity.MainActivity t10}"))
+        self.assertTrue(cella.ANY_APP_FRONT_SCRIPT in cella.APP_FRONT_SCRIPT)
+        self.assertNotIn("$1", cella.ANY_APP_FRONT_SCRIPT)
 
     def test_tools_config_stale(self):
         with tempfile.TemporaryDirectory() as d:

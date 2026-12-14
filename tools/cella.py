@@ -519,10 +519,13 @@ def aidl_interface(args, name):
 HOME_ACTIVITIES = ("com.android.settings/.FallbackHome",)
 HOME_PACKAGES = ("com.android.launcher3",)
 
-# Run in the container with the package as $1. Fails when the app's process is gone, otherwise
-# prints the top resumed activity (about 13 ms of system_server CPU).
-APP_FRONT_SCRIPT = ('pidof "$1" >/dev/null || exit 1; '
-                    'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity; exit 0')
+# Run in the container: prints the top resumed activity, whichever app it is (about 13 ms of
+# system_server CPU). The session runs while any app is in front: several can be open, each with
+# its card, and closing the one opened last leaves the others.
+ANY_APP_FRONT_SCRIPT = 'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity; exit 0'
+# The same with the package as $1, for the launcher waiting for its app: fails when the app's
+# process is gone.
+APP_FRONT_SCRIPT = 'pidof "$1" >/dev/null || exit 1; ' + ANY_APP_FRONT_SCRIPT
 
 # Android 13 prints e.g. "topResumedActivity=ActivityRecord{27710b0 u0 com.android.settings/.FallbackHome} t5}".
 _TOP_RESUMED = re.compile(r"topResumedActivity=ActivityRecord\{\S+ u\d+ ([^\s/}]+)/([^\s}]+)")
