@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    23
+Release:    24
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -152,6 +152,19 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-24
+- `cella install` and `cella launch` wait for a session that another process is still starting,
+  and leave that session running: an install could go to an Android that wasn't up yet, then stop
+  the other process's session.
+- Each `cella install` copies its APK under a name of its own. Two at once removed each other's.
+- Settings > cella: turning microG and Aurora Store off at once no longer shares one temporary
+  copy. F-Droid's waiting download installs once, even when its download and Android's unlock
+  find it at the same moment.
+- An update downloaded while Android started or stopped goes in the right place: staged when
+  Android runs, into the overlay when it doesn't. The choice was made before the download.
+- The PulseAudio bridge ends a connection that Android leaves during the handshake at once. It
+  used to wait up to PulseAudio's authentication timeout.
+
 * Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-23
 - The notification bridge drops two of Android's own notices that make no sense on this tablet and
   came at every Android start: "Missing DMA-BUF support" and "Configure wayland_keyboard". Only

@@ -52,7 +52,8 @@ MAX_APK_BYTES = 200 * 1024 * 1024
 MAX_API_BYTES = 4 * 1024 * 1024
 TIMEOUT = 60
 
-_lock = threading.Lock()
+_lock = threading.Lock()  # guards _jobs
+_install_lock = threading.Lock()  # see _install_pending
 # Per component: busy, status (what it does now), message (why it failed), restart (changed
 # while Android ran: it takes effect when Android starts again).
 _jobs = {}
@@ -396,8 +397,6 @@ def _enable(args, component):
     downloads = [os.path.join(_state_dir(), name)
                  for name in tools.cella.download_names(component["id"], len(apps))]
     arch = tools.config.load(args)["waydroid"].get("arch", "arm64")
-    # An update while Android runs from the system copy waits for the next container start.
-    stage = _android_running(args) and any(os.path.isfile(app_paths(app)["apk"]) for app in apps)
     try:
         logging.info("Downloading %s %s", component["name"], version)
         infos = []
@@ -405,6 +404,11 @@ def _enable(args, component):
             _download(url, download)
             infos.append(verify(download, component, app["package"]))
         _set(component["id"], status="install")
+        # An update while Android runs from the system copy waits for the next container start.
+        # Decided after the download, which can take minutes: Android may have started or
+        # stopped meanwhile.
+        stage = _android_running(args) and any(os.path.isfile(app_paths(app)["apk"])
+                                               for app in apps)
         if stage:
             staged = _staged_dir(component)
             if os.path.isdir(staged):
@@ -508,27 +512,31 @@ def _pm_install(args, run, source, name):
 
 
 def _install_pending(args, component, run):
-    pending = _pending_apk(component)
-    if not os.path.isfile(pending):
-        return
-    listed = run(["/system/bin/pm", "list", "packages", component["package"]], capture=True)
-    if listed is None:
-        return
-    if ("package:" + component["package"]) not in listed.stdout.decode(errors="replace").split():
-        if not _pm_install(args, run, pending, "cella-{}.apk".format(component["id"])):
+    # One at a time: the download's thread (_enable_app) and the unlock's (after_unlock) can both
+    # find the APK waiting, and they share its copy in Android's data.
+    with _install_lock:
+        pending = _pending_apk(component)
+        if not os.path.isfile(pending):
             return
-        logging.info("%s is installed", component["name"])
-    os.remove(pending)
+        listed = run(["/system/bin/pm", "list", "packages", component["package"]], capture=True)
+        if listed is None:
+            return
+        if ("package:" + component["package"]) not in listed.stdout.decode(errors="replace").split():
+            if not _pm_install(args, run, pending, "cella-{}.apk".format(component["id"])):
+                return
+            logging.info("%s is installed", component["name"])
+        os.remove(pending)
 
 
 def _disable(args, component):
     if component["kind"] == "app":
         # Only a download that waits for Android is dropped: the installed app is the user's.
-        pending = _pending_apk(component)
-        if os.path.exists(pending):
-            os.remove(pending)
-            return True
-        return False
+        with _install_lock:
+            pending = _pending_apk(component)
+            if os.path.exists(pending):
+                os.remove(pending)
+                return True
+            return False
     apps = tools.cella.component_apps(component)
     files = [app_paths(app) for app in apps]
     if not any(os.path.exists(p["apk"]) or os.path.exists(p["xml"]) for p in files):
@@ -540,7 +548,9 @@ def _disable(args, component):
     for app, p in zip(apps, files):
         # Install the same build as an ordinary app over the system one: when the system copy is
         # gone at the next start, Android keeps this one, with the app's data.
-        if os.path.isfile(p["apk"]) and not _pm_install(args, run, p["apk"], "cella-store.apk"):
+        # A copy named for the package: two components turned off at once shared one name.
+        if os.path.isfile(p["apk"]) and not _pm_install(args, run, p["apk"],
+                                                        "cella-{}.apk".format(app["package"])):
             raise RuntimeError("{} could not be installed as an ordinary app".format(app["package"]))
     for p in files:
         for path in (p["apk"], p["xml"]):

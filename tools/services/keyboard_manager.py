@@ -335,7 +335,9 @@ def start(args):
     local = {}  # the binder object Android calls, once it exists
 
     def on_main(fn, *values):
-        # Binder arrives on gbinder's thread; D-Bus belongs to the session's main loop.
+        # libgbinder calls response_handler from the default GLib context, the one the
+        # session's main loop runs (keyboardLoop below runs it only while that one does not).
+        # Handle the call after its reply is sent, in the order the calls came.
         def call():
             fn(*values)
             return False

@@ -151,9 +151,14 @@ def start(args, unlocked_cb=None, background=True):
     try:
         _name = dbus.service.BusName("id.waydro.Session", dbus.SessionBus(), do_not_queue=True)
     except dbus.exceptions.NameExistsException:
-        logging.error("Session is already running")
-        if unlocked_cb:
+        # Another process runs the session, and it may still be booting Android: the callback
+        # waits for it. It must leave that session running (stop_own).
+        if not unlocked_cb:
+            logging.error("Session is already running")
+        elif wait_ready():
             unlocked_cb()
+        else:
+            logging.error("The cella session did not get ready")
         return
     global _owns_session
     _owns_session = True
@@ -245,23 +250,12 @@ def wait_ready(timeout=90):
         try:
             if bool(tools.helpers.ipc.DBusSessionService().IsReady()):
                 return True
-        except dbus.DBusException as err:
+        except dbus.DBusException:
             # The session owns its bus name while Android boots, but exports /SessionManager only
-            # once it runs: until then IsReady is an UnknownMethod too.
-            if (err.get_dbus_name() == "org.freedesktop.DBus.Error.UnknownMethod"
-                    and _session_lacks_is_ready()):
-                return True  # a session from an older cella: launch right away, as it did
+            # once it runs: until then IsReady is an UnknownMethod.
+            pass
         time.sleep(0.5)
     return False
-
-def _session_lacks_is_ready():
-    """True when the session's object is there but has no IsReady (cella before 1.6.3-5)."""
-    try:
-        xml = str(tools.helpers.ipc.DBusSessionService(
-            intf="org.freedesktop.DBus.Introspectable").Introspect())
-    except dbus.DBusException:
-        return False
-    return 'interface name="id.waydro.SessionManager"' in xml and 'name="IsReady"' not in xml
 
 def do_stop(args, looper):
     services.user_manager.stop(args)
@@ -282,6 +276,16 @@ def stop(args):
         tools.helpers.ipc.DBusSessionService().Stop()
     except dbus.DBusException:
         stop_container(quit_session=True)
+
+def owns_session():
+    """True in the process that runs the session (it holds the bus name id.waydro.Session)."""
+    return _owns_session
+
+def stop_own(args):
+    """Stop the session only if this process runs it. For callbacks of a command that started
+    the session: when another process won that race, the session is that process's."""
+    if _owns_session:
+        stop(args)
 
 def _stop_own_session():
     if _manager is not None:

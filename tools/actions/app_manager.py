@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 import tools.cella
@@ -22,16 +23,20 @@ def _install_now(args):
         cm.Unfreeze()
 
     tmp_dir = tools.config.session_defaults["waydroid_data"] + "/waydroid_tmp"
-    if not os.path.exists(tmp_dir):
-        os.makedirs(tmp_dir)
-
-    shutil.copyfile(args.PACKAGE, tmp_dir + "/base.apk")
-    platformService = IPlatform.get_service(args)
-    if platformService:
-        platformService.installApp("/data/waydroid_tmp/base.apk")
-    else:
-        logging.error("Failed to access IPlatform service")
-    os.remove(tmp_dir + "/base.apk")
+    os.makedirs(tmp_dir, exist_ok=True)
+    # A name of its own: two installs at once overwrote and removed each other's copy.
+    fd, copy = tempfile.mkstemp(prefix="install-", suffix=".apk", dir=tmp_dir)
+    try:
+        with os.fdopen(fd, "wb") as out, open(args.PACKAGE, "rb") as source:
+            shutil.copyfileobj(source, out)
+        os.chmod(copy, 0o644)  # Android's package manager reads it as another user
+        platformService = IPlatform.get_service(args)
+        if platformService:
+            platformService.installApp("/data/waydroid_tmp/" + os.path.basename(copy))
+        else:
+            logging.error("Failed to access IPlatform service")
+    finally:
+        os.remove(copy)
 
     if session["state"] == "FROZEN":
         cm.Freeze()
@@ -49,8 +54,7 @@ def install(args):
         return
     try:
         tools.helpers.ipc.DBusSessionService()
-        _install_now(args)
-    except (dbus.DBusException, KeyError):
+    except dbus.DBusException:
         logging.info("Starting cella to install")
 
         def install_then_stop():
@@ -61,8 +65,10 @@ def install(args):
             try:
                 _install_now(args)
             except Exception:
-                tools.actions.session_manager.stop(args)
+                tools.actions.session_manager.stop_own(args)
                 raise
+            if not tools.actions.session_manager.owns_session():
+                return  # another process started the session meanwhile: it stays
             deadline = time.monotonic() + 15
 
             def stop_when_listed():
@@ -75,6 +81,12 @@ def install(args):
 
         # background=True asks the guest not to open the Lineage shell on boot.
         tools.actions.session_manager.start(args, install_then_stop, background=True)
+        return
+    # A session that is still booting has its bus name already, but no Android to install in.
+    if not tools.actions.session_manager.wait_ready():
+        logging.error("The cella session did not get ready")
+        return
+    _install_now(args)
 
 def remove(args):
     try:
@@ -203,7 +215,7 @@ def _launcher(args):
         platformService = IPlatform.get_service(args)
         if not platformService:
             logging.error("Failed to access IPlatform service")
-            tools.actions.session_manager.stop(args)
+            tools.actions.session_manager.stop_own(args)
             return
         platformService.setprop("waydroid.active_apps", args.PACKAGE)
         platformService.setprop("persist.waydroid.multi_windows",

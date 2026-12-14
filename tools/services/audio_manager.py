@@ -114,6 +114,10 @@ def _bridge(client, pulse, identity, peer):
             if buf:
                 upstream.sendall(buf)
             _pump(client, upstream)
+        else:
+            # Android left during the handshake: end PulseAudio's side too, or the other pump
+            # waits for PulseAudio's authentication timeout.
+            upstream.shutdown(socket.SHUT_RDWR)
         downstream.join()
     except (OSError, ValueError) as err:
         logging.warning("PulseAudio bridge for process %d: %s", peer, err)
