@@ -1,0 +1,122 @@
+From a64c20eae791537249a172a8b30056edde10a442 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 18:40:05 +0200
+Subject: [PATCH] WayDroidService: publish the tasks that don't fill the screen
+
+waydroid.translucent_tasks lists the tasks whose top activity doesn't fill
+the screen (TaskInfo.isTopActivityTransparent: a dialog or translucent
+activity, like the package installer's "Install?"). The hwcomposer draws
+such a task inside the card of the app under it, and gives any other task
+a card of its own. It is published with the task list, and again before a
+focus change reaches the hwcomposer.
+
+saveTaskSnapshot now says why it saved nothing: every early return was
+silent, and on the tablet no card was ever frozen from a WMS snapshot.
+
+Not in an image yet: cella's guest build 21, untested.
+---
+ .../id/waydro/server/WayDroidService.java     | 39 ++++++++++++++++---
+ 1 file changed, 33 insertions(+), 6 deletions(-)
+
+diff --git a/services/java/id/waydro/server/WayDroidService.java b/services/java/id/waydro/server/WayDroidService.java
+index 018bddf..2d047ad 100644
+--- a/services/java/id/waydro/server/WayDroidService.java
++++ b/services/java/id/waydro/server/WayDroidService.java
+@@ -929,6 +929,10 @@ public class WayDroidService extends SystemService {
+         IWaydroidWindow hal = getWindowHal();
+         if (hal == null)
+             return;
++        /* Before the hwcomposer hears of the focus: it decides from
++         * waydroid.translucent_tasks whether the task gets a card of its own. */
++        if (focused)
++            publishTaskList();
+         Log.i(TAG, "taskFocusChanged " + taskId + " focused=" + focused);
+         try {
+             hal.taskFocusChanged(taskId, focused);
+@@ -941,7 +945,12 @@ public class WayDroidService extends SystemService {
+     /* Live task IDs, so the hwcomposer can close cards whose task is gone
+      * (a dead task's card otherwise lingers forever, and its open.<pkg> prop
+      * makes the host launcher think the app is still running — icon clicks
+-     * then focus the zombie card instead of launching). */
++     * then focus the zombie card instead of launching).
++     *
++     * Also the tasks whose top activity doesn't fill the screen (a dialog or
++     * translucent activity, like the package installer's "Install?"): the
++     * hwcomposer draws such a task inside the card of the app under it, and
++     * gives any other task a card of its own. */
+     private void publishTaskList() {
+         try {
+             List<android.app.ActivityManager.RunningTaskInfo> tasks =
+@@ -950,12 +959,19 @@ public class WayDroidService extends SystemService {
+                             true /* keepIntentExtra */,
+                             android.view.Display.INVALID_DISPLAY);
+             StringBuilder sb = new StringBuilder();
++            StringBuilder translucent = new StringBuilder();
+             for (android.app.ActivityManager.RunningTaskInfo t : tasks) {
+                 if (sb.length() > 0)
+                     sb.append(',');
+                 sb.append(t.taskId);
++                if (t.isTopActivityTransparent) {
++                    if (translucent.length() > 0)
++                        translucent.append(',');
++                    translucent.append(t.taskId);
++                }
+             }
+             SystemProperties.set("waydroid.task_list", sb.toString());
++            SystemProperties.set("waydroid.translucent_tasks", translucent.toString());
+         } catch (Exception e) {
+             Log.w(TAG, "publishTaskList failed: " + e);
+         }
+@@ -1025,8 +1041,10 @@ public class WayDroidService extends SystemService {
+                  * + AMS for 71s), and a task mid-teardown is equally unsafe —
+                  * only capture live tasks on an interactive display. */
+                 PowerManager pm = mContext.getSystemService(PowerManager.class);
+-                if (pm == null || !pm.isInteractive())
++                if (pm == null || !pm.isInteractive()) {
++                    Log.i(TAG, "No snapshot of task " + taskId + ": display not interactive");
+                     return;
++                }
+                 boolean alive = false;
+                 for (android.app.ActivityManager.RunningTaskInfo t :
+                         ActivityTaskManager.getService().getTasks(200, false, true,
+@@ -1036,8 +1054,10 @@ public class WayDroidService extends SystemService {
+                         break;
+                     }
+                 }
+-                if (!alive)
++                if (!alive) {
++                    Log.i(TAG, "No snapshot of task " + taskId + ": not running");
+                     return;
++                }
+                 snap = ActivityTaskManager.getService()
+                         .getTaskSnapshotManager().takeTaskSnapshot(taskId, false /* updateCache */, false /* lowResolution */, false /* includeDecors */);
+             }
+@@ -1046,15 +1066,22 @@ public class WayDroidService extends SystemService {
+                 return;
+             }
+             HardwareBuffer hwBuffer = snap.getHardwareBuffer();
+-            if (hwBuffer == null)
++            if (hwBuffer == null) {
++                Log.w(TAG, "No snapshot of task " + taskId + ": no buffer");
+                 return;
++            }
+             Bitmap hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, snap.getColorSpace());
+-            if (hwBitmap == null)
++            if (hwBitmap == null) {
++                Log.w(TAG, "No snapshot of task " + taskId + ": can't wrap its "
++                        + hwBuffer.getWidth() + "x" + hwBuffer.getHeight() + " buffer");
+                 return;
++            }
+             Bitmap bitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false);
+             hwBitmap.recycle();
+-            if (bitmap == null)
++            if (bitmap == null) {
++                Log.w(TAG, "No snapshot of task " + taskId + ": reading its buffer failed");
+                 return;
++            }
+ 
+             File dir = new File(SNAPSHOTS_DIR);
+             if (!dir.exists()) {
+-- 
+2.56.1
+
