@@ -1,0 +1,372 @@
+From edc5cdbb63b9b044c1edbe33ebf7b2b5e4e176ae Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:11:47 +0200
+Subject: [PATCH] hwcomposer: cards frozen as Android sleeps, and held until
+ the picked app draws
+
+In single-window mode a card's picture is read back from the last frame
+it got, SurfaceFlinger's client target. On the tablet cards still went
+blank after switching (owner's tests, 2026-12-14):
+
+- The card of the app switched away from turned transparent. Android
+  sleeps while lipstick shows only covers, and the gralloc buffer didn't
+  survive the doze: frozen after Android woke for the switch, it read
+  back zeroes (logged "99% transparent").
+- An app opened from the app grid as Android slept drew its splash into
+  that buffer first (a white card).
+- An app opened from the grid while Android was awake drew its opening
+  animation into the card of the app in front, frozen from one of those
+  frames; frames between a picked card and Android drawing its task
+  went to the old card too.
+
+So:
+
+- Every card showing a live frame is frozen as Android goes to sleep,
+  before KEY_SLEEP (freeze_cards_for_doze), and on the doze's first
+  frame for a set already under way.
+- Picking a card (keyboard enter or activation -> setFocusedTask) holds
+  frames until the first frame for its task, at most 1 s; a task
+  created while no card is on screen (from the app grid) holds them
+  until it draws, at most 3 s. A held frame goes to no card, and the
+  cards are frozen at the first one, while their last frames are intact.
+  A front task other than the requested one ends the hold.
+
+The freeze log line gives the picture's share of transparent and black
+pixels. Owner's test of the module build: cards clean through switches
+between Aurora, an app opened from it and apps from the grid; holds
+ended after 0.1-0.5 s.
+---
+ hwcomposer/WaydroidWindow.cpp      |  15 ++++
+ hwcomposer/hwcomposer.cpp          |  15 ++++
+ hwcomposer/modes/single-window.cpp |  18 ++++-
+ hwcomposer/modes/single-window.h   |   3 +
+ hwcomposer/wayland-hwc.cpp         | 118 ++++++++++++++++++++++++++++-
+ hwcomposer/wayland-hwc.h           |  15 ++++
+ 6 files changed, 179 insertions(+), 5 deletions(-)
+
+diff --git a/hwcomposer/WaydroidWindow.cpp b/hwcomposer/WaydroidWindow.cpp
+index 0de1404..1bb775e 100644
+--- a/hwcomposer/WaydroidWindow.cpp
++++ b/hwcomposer/WaydroidWindow.cpp
+@@ -188,6 +188,20 @@ Return<void> WaydroidWindow::taskCreated(uint32_t taskID, const hidl_string& pac
+     task.component = componentName;
+     task.from_layer = false;
+     ALOGI("taskCreated %s %s/%s", tid.c_str(), packageName.c_str(), componentName.c_str());
++
++    /* An app opened while no card is on screen (from the app grid): until
++     * Android brings it to the front, its opening animation is drawn in the
++     * card of the app in front, which was then frozen from one of those
++     * frames (the new app's white splash). Hold frames until the new task
++     * draws; the cards are frozen at the first held frame. An app opened
++     * from inside another (a store's "Open", the installer's dialog) holds
++     * nothing: that app is on screen and live. A cold start may take a
++     * while, hence the longer bound. */
++    if (!packageName.empty() && mDisplay->windows.find(tid) == mDisplay->windows.end()
++        && !any_card_on_screen(mDisplay)) {
++        ALOGI("taskCreated %s with no card on screen: holding frames until it draws", tid.c_str());
++        mDisplay->note_focus_request(tid, std::chrono::milliseconds(3000));
++    }
+     return Void();
+ }
+ 
+@@ -231,6 +245,7 @@ Return<void> WaydroidWindow::taskFocusChanged(uint32_t taskID, bool focused) {
+         }
+         for (auto &[other_tid, task] : mDisplay->tasks)
+             task.focused = (other_tid == tid);
++        mDisplay->focus_request_answered(tid);
+ 
+         /* WMS moved this task to the front on its own; the host card is still
+          * wherever the user left it, so ask for the raise too. */
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 26d7edf..c035beb 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -590,6 +590,21 @@ int apply_hwc_layer_to_window(waydroid_hwc_composer_device_1 *pdev, hwc_layer_1
+         if (hwc_layer->acquireFenceFd != -1) {
+             close(hwc_layer->acquireFenceFd);
+         }
++        /* freeze_cards_for_doze froze the cards as the doze began; a frame
++         * whose set was under way then still reached its card. Freeze that
++         * card from it now, while the buffer holds the frame (SurfaceFlinger
++         * gets it back once this frame is presented); a gralloc buffer
++         * doesn't survive the doze. A live frame replaces the snapshot as
++         * soon as the card is shown again. Caller holds windowsMutex. */
++        if (window->last_layer_buffer && !window->last_layer_buffer->isShm
++            && !window->snapshot_buffer && !window->snapshot_unavailable) {
++            ALOGI("Android sleeps: freezing card %s#%s", window->appID.c_str(),
++                  window->taskID.c_str());
++            pdev->display->egl_work_queue.push_back(
++                    std::bind(snapshot_inactive_app_window, pdev->display, window));
++            sem_post(&pdev->display->egl_go);
++            sem_wait(&pdev->display->egl_done);
++        }
+         return 0;
+     }
+ 
+diff --git a/hwcomposer/modes/single-window.cpp b/hwcomposer/modes/single-window.cpp
+index 463cdf8..5a54884 100644
+--- a/hwcomposer/modes/single-window.cpp
++++ b/hwcomposer/modes/single-window.cpp
+@@ -29,7 +29,7 @@
+ #include <cutils/properties.h>
+ 
+ bool single_window_mode_base::should_show() const {
+-    return !target_layer_tid.empty();
++    return !target_layer_tid.empty() && !holding_frame;
+ }
+ 
+ window *single_window_mode_base::get_window(waydroid_hwc_composer_device_1 *pdev) const {
+@@ -94,6 +94,7 @@ int single_window_mode_base::cleanup_stale_windows(waydroid_hwc_composer_device_
+     std::scoped_lock lock(pdev->display->windowsMutex);
+     pdev->display->shown_window_tid.clear();
+     pdev->display->shown_tids.clear();
++    holding_frame = false;
+ 
+     auto first_tid_layer = std::find_if(layer_infos.container().cbegin(), layer_infos.container().cend(), [&](const auto& layer_info){
+         return layer_info.type == LayerSplitType::TID;
+@@ -137,11 +138,22 @@ int single_window_mode_base::cleanup_stale_windows(waydroid_hwc_composer_device_
+     // Close leftover window from full-ui mode
+     pdev->display->windows.erase("Waydroid");
+ 
++    /* The user picked another card and Android hasn't drawn its task yet:
++     * this frame is for no card. Every card is frozen now,
++     * the target's too, from its last frame (still intact: SurfaceFlinger
++     * gets that buffer back once this frame is presented). */
++    if (!target_layer_tid.empty() && pdev->display->focus_request_holds(target_layer_tid)) {
++        holding_frame = true;
++        pdev->display->shown_window_tid.clear();
++        pdev->display->shown_tids.clear();
++    }
++
+     // Snapshot non-active windows
+-    if (should_show()) {
++    if (!target_layer_tid.empty()) {
+         for (auto const& [layer_tid, window] : pdev->display->windows) {
+             // Replace inactive app window buffer with snapshot
+-            if (layer_tid != target_layer_tid && !window->snapshot_buffer && !window->snapshot_unavailable) {
++            if ((layer_tid != target_layer_tid || holding_frame)
++                && !window->snapshot_buffer && !window->snapshot_unavailable) {
+                 pdev->display->egl_work_queue.push_back(std::bind(snapshot_inactive_app_window, pdev->display, window.get()));
+             }
+         }
+diff --git a/hwcomposer/modes/single-window.h b/hwcomposer/modes/single-window.h
+index c326ec1..5c72156 100644
+--- a/hwcomposer/modes/single-window.h
++++ b/hwcomposer/modes/single-window.h
+@@ -33,6 +33,9 @@ class single_window_mode_base : public virtual waydroid_mode {
+ 
+     std::string target_layer_tid;
+     std::string target_layer_aid;
++    /* This frame waits for Android to bring a picked card's task to the
++     * front (display::focus_request_holds): no card gets it. */
++    bool holding_frame = false;
+ 
+     bool should_show() const;
+     window *get_window(waydroid_hwc_composer_device_1 *pdev) const;
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 8c18a24..9745f7c 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -166,6 +166,34 @@ handle_fds_alive(buffer_handle_t handle)
+     return true;
+ }
+ 
++/* Share of transparent and of black pixels in a frozen picture, on a grid of
++ * every 8th pixel, for the log: a card frozen from a buffer that didn't hold
++ * its app's frame (one emptied as Android slept) shows as ~100% transparent. */
++static void
++card_picture_shares(struct buffer *buf, unsigned *clear_pct, unsigned *black_pct)
++{
++    *clear_pct = *black_pct = 0;
++    if (!buf || !buf->shm_data)
++        return;
++    const uint32_t w = buf->metadata.width, h = buf->metadata.height;
++    const uint32_t *px = (const uint32_t *)buf->shm_data;
++    uint64_t n = 0, clear = 0, black = 0;
++    for (uint32_t y = 0; y < h; y += 8) {
++        for (uint32_t x = 0; x < w; x += 8) {
++            uint32_t c = px[(size_t)y * w + x];
++            n++;
++            if ((c >> 24) == 0)
++                clear++;
++            else if ((c & 0xFFFFFF) == 0)
++                black++;
++        }
++    }
++    if (n) {
++        *clear_pct = (unsigned)(clear * 100 / n);
++        *black_pct = (unsigned)(black * 100 / n);
++    }
++}
++
+ // Call me from egl_worker_thread only!
+ void snapshot_inactive_app_window(struct display *display, struct window *window) {
+     if (!window->layers[0].surface || !window->last_layer_buffer
+@@ -225,8 +253,11 @@ void snapshot_inactive_app_window(struct display *display, struct window *window
+             return;
+         }
+     }
+-    ALOGI("Frozen card %s#%s from %s", window->appID.c_str(), window->taskID.c_str(),
+-          from_file ? "WMS snapshot" : "buffer readback");
++    unsigned clear_pct, black_pct;
++    card_picture_shares(window->snapshot_buffer.get(), &clear_pct, &black_pct);
++    ALOGI("Frozen card %s#%s from %s (%u%% transparent, %u%% black)", window->appID.c_str(),
++          window->taskID.c_str(), from_file ? "WMS snapshot" : "buffer readback",
++          clear_pct, black_pct);
+ 
+     wl_surface_attach(surface, window->snapshot_buffer->wl_buffer, 0, 0);
+     wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
+@@ -523,6 +554,7 @@ reassert_task_focus(struct wl_conn *conn, struct wl_surface *surface, const char
+ 
+         task_id = stoi(tid);
+         appID = window->appID;
++        display->note_focus_request(tid);
+     }
+ 
+     /* Off the mutex: setFocusedTask is a binder call, and hwc_set waits for
+@@ -650,6 +682,7 @@ xdg_toplevel_handle_configure(void *data, struct xdg_toplevel *,
+         } else {
+             ALOGI("ACTIVATED edge for %s#%s -> setFocusedTask",
+                   window->appID.c_str(), window->taskID.c_str());
++            display->note_focus_request(window->taskID);
+             display->task->setFocusedTask(stoi(window->taskID));
+         }
+         /* The card is showing a frozen frame and setFocusedTask is a no-op
+@@ -1554,6 +1587,38 @@ static bool any_window_visible(struct display *display) {
+     return false;
+ }
+ 
++bool any_card_on_screen(struct display *display) {
++    return any_window_visible(display);
++}
++
++/* Freeze every card still showing a live frame, as Android goes to sleep.
++ * A card's frame is a gralloc buffer, and it doesn't survive the doze: frozen
++ * after Android woke, as the user picked another card, it read back zeroes
++ * (the card of the app switched away from turned transparent), or an app
++ * opened from the app grid as Android slept had drawn its splash into it
++ * (white). Android may draw nothing between sleep and wake, so this can't
++ * wait for a frame; apply_hwc_layer_to_window freezes on one only if a card
++ * got a frame since. */
++static void freeze_cards_for_doze(struct display *display) {
++    std::scoped_lock lock(display->windowsMutex);
++    bool queued = false;
++    for (auto const &[key, window] : display->windows) {
++        (void)key;
++        if (window->last_layer_buffer && !window->last_layer_buffer->isShm
++            && !window->snapshot_buffer && !window->snapshot_unavailable) {
++            ALOGI("Android sleeps: freezing card %s#%s", window->appID.c_str(),
++                  window->taskID.c_str());
++            display->egl_work_queue.push_back(
++                    std::bind(snapshot_inactive_app_window, display, window.get()));
++            queued = true;
++        }
++    }
++    if (queued) {
++        sem_post(&display->egl_go);
++        sem_wait(&display->egl_done);
++    }
++}
++
+ static void set_screen_state(struct display *display, bool on) {
+     /* 0 turns the doze off, but not lipstick's picture covers: the user
+      * chose those in Settings > cella (waydroid.live_covers). */
+@@ -1565,6 +1630,8 @@ static void set_screen_state(struct display *display, bool on) {
+     display->screen_on = on;
+     /* Before the key, so the screen-off animation is never attached. */
+     display->dozing.store(!on);
++    if (!on)
++        freeze_cards_for_doze(display);
+     ALOGI("waydroid: host visibility/engagement changed, turning Android screen %s",
+           on ? "on" : "off");
+     /* Inject KEY_SLEEP/KEY_WAKEUP. Android's PhoneWindowManager routes these
+@@ -3703,6 +3770,53 @@ bool display::focused_task_shown_in(const std::string &window_tid) {
+     return false;
+ }
+ 
++/* hold: how long the request may hold frames. A picked card's task draws
++ * within about 0.5 s; a request Android drops (task gone) must not keep the
++ * cards frozen. */
++void display::note_focus_request(const std::string &tid, std::chrono::milliseconds hold) {
++    std::scoped_lock lock(windowsMutex);
++    focus_requested_tid = tid;
++    focus_requested_at = std::chrono::steady_clock::now();
++    focus_request_hold = hold;
++}
++
++/* Whether this frame, drawn for target_tid's card, waits for Android to draw
++ * the picked card's task. Until then a frame still shows the app before (its
++ * closing transition, or nothing as Android wakes from a doze), and it went to
++ * that app's card, which was then frozen from it. Caller holds windowsMutex. */
++bool display::focus_request_holds(const std::string &target_tid) {
++    if (focus_requested_tid.empty())
++        return false;
++    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::steady_clock::now() - focus_requested_at).count();
++    if (ms > focus_request_hold.count()) {
++        ALOGW("Android did not draw task %s in time: frames go to cards again",
++              focus_requested_tid.c_str());
++        focus_requested_tid.clear();
++        return false;
++    }
++    /* The hold ends with the first frame for the picked card, not with
++     * taskFocusChanged: until the task has layers in the frame, the frame
++     * goes to the lowest task drawn, the app switched away from. */
++    if (target_tid == focus_requested_tid) {
++        ALOGI("Frames go to the picked card %s again, %lld ms after it was picked",
++              target_tid.c_str(), (long long)ms);
++        focus_requested_tid.clear();
++        return false;
++    }
++    return true;
++}
++
++/* taskFocusChanged: a front task other than the picked one ends the hold
++ * (Android chose otherwise). Caller holds windowsMutex. */
++void display::focus_request_answered(const std::string &focused_tid) {
++    if (focus_requested_tid.empty() || focused_tid == focus_requested_tid)
++        return;
++    ALOGI("Task %s in front instead of the picked %s: frames go to cards again",
++          focused_tid.c_str(), focus_requested_tid.c_str());
++    focus_requested_tid.clear();
++}
++
+ /* A close-pending task whose taskRemoved never arrived (lost oneway call,
+  * removeTask failure) must not suppress its card forever. */
+ void display::expire_closing_marks() {
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index 8aa2381..8cb95b0 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -471,6 +471,9 @@ void force_screen_wakeup(struct display *display);
+  * Caller must hold windowsMutex. */
+ void request_window_activation(struct window *window);
+ void note_pending_raise(struct display *display, const std::string &taskID);
++/* Whether lipstick shows any card on screen (not only as a cover). Caller
++ * holds windowsMutex. */
++bool any_card_on_screen(struct display *display);
+ void take_pending_raise(struct display *display, struct window *window);
+ 
+ /* Post an SF-rendered task frame (IWaydroidDisplay@1.3). Returns 0 on
+@@ -679,6 +682,18 @@ struct display {
+     BufferTransform content_transform = BufferTransform::Normal;
+     std::set<std::string> shown_tids;
+     bool focused_task_shown_in(const std::string &window_tid);
++    /* The card the user picked, whose task Android has not brought to the
++     * front yet: setFocusedTask went out, taskFocusChanged has not come back.
++     * Until it does, a frame still shows the app before -- or, as Android
++     * wakes from a doze, nothing at all -- and goes to no card (single-window
++     * mode holds it); see focus_request_holds. Guarded by windowsMutex. */
++    std::string focus_requested_tid;
++    std::chrono::steady_clock::time_point focus_requested_at {};
++    std::chrono::milliseconds focus_request_hold {0};
++    void note_focus_request(const std::string &tid,
++                            std::chrono::milliseconds hold = std::chrono::milliseconds(1000));
++    bool focus_request_holds(const std::string &target_tid);
++    void focus_request_answered(const std::string &focused_tid);
+     void expire_closing_marks();
+     void note_task_from_layer(const std::string &tid, const std::string &aid);
+     bool forget_task(const std::string &tid);
+-- 
+2.56.1
+
