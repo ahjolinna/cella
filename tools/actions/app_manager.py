@@ -1,5 +1,6 @@
 # Copyright 2021 Erfan Abdi
 # SPDX-License-Identifier: GPL-3.0-or-later
+import contextlib
 import logging
 import os
 import shutil
@@ -16,29 +17,53 @@ from tools.interfaces import IStatusBarService
 import dbus
 from gi.repository import GLib
 
+@contextlib.contextmanager
+def _thawed(cm):
+    """Android thawed for a short command. Every command calls Unfreeze, also when Android runs:
+    RefreezeAfter then skips the freeze of a command that thawed it first while another one still
+    works. Only a command that found Android frozen freezes it again; Android's own suspend
+    freezes it later otherwise."""
+    frozen = cm.GetSession().get("state") == "FROZEN"
+    thaw = cm.Unfreeze()
+    try:
+        yield
+    finally:
+        if frozen:
+            cm.RefreezeAfter(thaw)
+
 def _install_now(args):
     cm = tools.helpers.ipc.DBusContainerService()
-    session = cm.GetSession()
-    thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
-
-    tmp_dir = tools.config.session_defaults["waydroid_data"] + "/waydroid_tmp"
-    os.makedirs(tmp_dir, exist_ok=True)
-    # A name of its own: two installs at once overwrote and removed each other's copy.
-    fd, copy = tempfile.mkstemp(prefix="install-", suffix=".apk", dir=tmp_dir)
-    try:
-        with os.fdopen(fd, "wb") as out, open(args.PACKAGE, "rb") as source:
-            shutil.copyfileobj(source, out)
-        os.chmod(copy, 0o644)  # Android's package manager reads it as another user
-        platformService = IPlatform.get_service(args)
-        if platformService:
+    with _thawed(cm):
+        tmp_dir = tools.config.session_defaults["waydroid_data"] + "/waydroid_tmp"
+        os.makedirs(tmp_dir, exist_ok=True)
+        # A name of its own: two installs at once overwrote and removed each other's copy.
+        fd, copy = tempfile.mkstemp(prefix="install-", suffix=".apk", dir=tmp_dir)
+        try:
+            with os.fdopen(fd, "wb") as out, open(args.PACKAGE, "rb") as source:
+                shutil.copyfileobj(source, out)
+            os.chmod(copy, 0o644)  # Android's package manager reads it as another user
+            platformService = IPlatform.get_service(args)
+            if not platformService:
+                logging.error("Failed to access IPlatform service")
+                return False
             platformService.installApp("/data/waydroid_tmp/" + os.path.basename(copy))
-        else:
-            logging.error("Failed to access IPlatform service")
-    finally:
-        os.remove(copy)
+            return True
+        finally:
+            os.remove(copy)
 
-    if thaw is not None:
-        cm.RefreezeAfter(thaw)
+def _remove_now(args):
+    cm = tools.helpers.ipc.DBusContainerService()
+    with _thawed(cm):
+        try:
+            # The container manager runs pm as root: the guest's IPlatform.removeApp is refused
+            # for apps another store installed (container_manager.RemoveApp).
+            if cm.RemoveApp(args.PACKAGE, timeout=120):
+                return True
+            logging.error("Failed to uninstall package: {}".format(args.PACKAGE))
+        except dbus.DBusException as e:
+            logging.error("Could not uninstall {}: {}".format(
+                args.PACKAGE, tools.cella.dbus_error_text(e.get_dbus_message())))
+        return False
 
 def _desktop_entries():
     apps_dir = Path(tools.config.session_defaults["xdg_data_home"]) / "applications"
@@ -47,99 +72,114 @@ def _desktop_entries():
     except OSError:
         return {}
 
+# How long a command waits for the session to write (or delete) the app's launcher entry, which it
+# does when Android reports the change: a keep_running of 0 stops the session right after the command.
+SETTLE_SECONDS = 15
+
+def _session_job(args, job, settled):
+    """Run job() (install, remove) in a ready session; True if it ran and succeeded.
+
+    Without a session it starts the session's user unit, as launch does: the session lives on
+    in its own process, not in this command's. The command counts as busy in the session (Busy,
+    Idle), so it doesn't stop meanwhile; after the last command it idles as after an app closes
+    (keep_running), and an app opened meanwhile keeps it. After a successful job() it waits until
+    settled() (the launcher entry changed), at most SETTLE_SECONDS.
+    """
+    try:
+        tools.helpers.ipc.DBusSessionService()
+    except dbus.DBusException:
+        if not _start_session_unit():
+            return _host_job(args, job, settled)  # no systemd user manager
+        logging.info("Starting cella session")
+        if not _wait_for_session():
+            return False
+    session = _hold_session()
+    if session is None:
+        logging.error("The cella session did not answer")
+        return False
+    try:
+        # A session that is still booting has its bus name already, but no Android to work in.
+        if not tools.actions.session_manager.wait_ready():
+            logging.error("The cella session did not get ready")
+            return False
+        ok = job()
+        deadline = time.monotonic() + SETTLE_SECONDS
+        while ok and not settled() and time.monotonic() < deadline:
+            time.sleep(0.5)
+        return ok
+    except dbus.DBusException as e:
+        logging.error("The cella session stopped: {}".format(
+            tools.cella.dbus_error_text(e.get_dbus_message())))
+        return False
+    finally:
+        try:
+            session.Idle()
+        except dbus.DBusException:
+            pass  # stopped meanwhile; this process's exit ends its Busy anyway
+
+def _hold_session(timeout=90):
+    """The session's proxy once it counts this command as busy (Busy), or None. It exports its
+    object once it runs, before Android is ready: held from then on, a command that gives up
+    waiting for Android still lets the session idle (Idle, or this process's exit)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            session = tools.helpers.ipc.DBusSessionService()
+            session.Busy()
+            return session
+        except dbus.DBusException:
+            if time.monotonic() >= deadline:
+                return None
+        time.sleep(0.5)
+
+def _host_job(args, job, settled):
+    """No systemd user manager: host the session in this process for job(), as before, and stop
+    it once settled() (at most SETTLE_SECONDS). The entry is written by this process's session,
+    so the wait runs in its main loop."""
+    def job_then_stop():
+        try:
+            ok = job()
+        except Exception:
+            tools.actions.session_manager.stop_own(args)
+            raise
+        if not tools.actions.session_manager.owns_session():
+            return  # another process started the session meanwhile: it stays
+        deadline = time.monotonic() + SETTLE_SECONDS
+
+        def stop_when_settled():
+            if ok and not settled() and time.monotonic() < deadline:
+                return True
+            tools.actions.session_manager.stop(args)
+            return False
+
+        GLib.timeout_add(500, stop_when_settled)
+
+    logging.info("Starting cella session")
+    # background=True asks the guest not to open the Lineage shell on boot.
+    tools.actions.session_manager.start(args, job_then_stop, background=True)
+    return True
+
 def install(args):
     if not os.path.isfile(args.PACKAGE):
         logging.error("Apk not found: {}".format(args.PACKAGE))
         return
-    try:
-        tools.helpers.ipc.DBusSessionService()
-    except dbus.DBusException:
-        logging.info("Starting cella to install")
+    before = {}
 
-        def install_then_stop():
-            # The launcher entry is written when Android reports the new package
-            # (packageStateChanged), which this process handles only after this callback returns.
-            # Stopping right away lost it: wait for a new or changed entry, at most 15 s.
-            before = _desktop_entries()
-            try:
-                _install_now(args)
-            except Exception:
-                tools.actions.session_manager.stop_own(args)
-                raise
-            if not tools.actions.session_manager.owns_session():
-                return  # another process started the session meanwhile: it stays
-            deadline = time.monotonic() + 15
+    def job():
+        # Taken in a ready session: unlocking Android rewrites every entry.
+        before.update(_desktop_entries())
+        return _install_now(args)
 
-            def stop_when_listed():
-                if _desktop_entries() == before and time.monotonic() < deadline:
-                    return True
-                tools.actions.session_manager.stop(args)
-                return False
-
-            GLib.timeout_add(500, stop_when_listed)
-
-        # background=True asks the guest not to open the Lineage shell on boot.
-        tools.actions.session_manager.start(args, install_then_stop, background=True)
-        return
-    # A session that is still booting has its bus name already, but no Android to install in.
-    if not tools.actions.session_manager.wait_ready():
-        logging.error("The cella session did not get ready")
-        return
-    _install_now(args)
-
-def _remove_now(args):
-    cm = tools.helpers.ipc.DBusContainerService()
-    session = cm.GetSession()
-    thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
-    try:
-        # The container manager runs pm as root: the guest's IPlatform.removeApp is refused for
-        # apps another store installed (container_manager.RemoveApp).
-        if not cm.RemoveApp(args.PACKAGE, timeout=120):
-            logging.error("Failed to uninstall package: {}".format(args.PACKAGE))
-    except dbus.DBusException as e:
-        logging.error("Could not uninstall {}: {}".format(args.PACKAGE, e.get_dbus_message()))
-    finally:
-        if thaw is not None:
-            cm.RefreezeAfter(thaw)
+    _session_job(args, job, lambda: _desktop_entries() != before)
 
 def remove(args):
-    # The launcher's uninstall (sfos/launcher) runs this through cella-remove@<package>.service,
-    # also when Android isn't running: then it starts, removes the app and stops again.
-    try:
-        tools.helpers.ipc.DBusSessionService()
-    except dbus.DBusException:
-        logging.info("Starting cella to uninstall")
-
-        def remove_then_stop():
-            # As in install(): the launcher entry goes when Android reports the removal, which
-            # this process handles after this callback. Stop when it's gone, at most in 15 s.
-            entry = "waydroid.{}.desktop".format(args.PACKAGE)
-            try:
-                _remove_now(args)
-            except Exception:
-                tools.actions.session_manager.stop_own(args)
-                raise
-            if not tools.actions.session_manager.owns_session():
-                return  # another process started the session meanwhile: it stays
-            deadline = time.monotonic() + 15
-
-            def stop_when_gone():
-                if entry in _desktop_entries() and time.monotonic() < deadline:
-                    return True
-                tools.actions.session_manager.stop(args)
-                return False
-
-            GLib.timeout_add(500, stop_when_gone)
-
-        tools.actions.session_manager.start(args, remove_then_stop, background=True)
+    """cella remove PACKAGE. The launcher's uninstall (sfos/launcher) runs it through
+    cella-remove@<package>.service, also when Android isn't running."""
+    if not tools.cella.valid_package(args.PACKAGE):
+        logging.error("Not a package name: {}".format(args.PACKAGE))
         return
-    if not tools.actions.session_manager.wait_ready():
-        logging.error("The cella session did not get ready")
-        return
-    try:
-        _remove_now(args)
-    except dbus.DBusException:
-        logging.error("The cella session stopped")
+    entry = "waydroid.{}.desktop".format(args.PACKAGE)
+    _session_job(args, lambda: _remove_now(args), lambda: entry not in _desktop_entries())
 
 def maybeLaunchLater(args, launchNow):
     try:

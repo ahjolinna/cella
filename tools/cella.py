@@ -812,6 +812,15 @@ def settings_managed(package):
         app["package"] == package for c in COMPONENTS.values() for app in component_apps(c))
 
 
+def dbus_error_text(message):
+    """The reason in a D-Bus error from a Python service: its message is the whole traceback,
+    whose last line is "SomeError: reason"."""
+    lines = (message or "").strip().splitlines()
+    if not lines:
+        return "unknown error"
+    return re.sub(r"^[A-Za-z_][\w.]*(Error|Exception): ", "", lines[-1].strip())
+
+
 def pm_succeeded(output):
     """Whether `pm uninstall`'s output says it worked: its last line is "Success"."""
     lines = output.strip().splitlines()

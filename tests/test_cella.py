@@ -1047,6 +1047,15 @@ class RemoveTest(unittest.TestCase):
         self.assertFalse(cella.pm_succeeded(""))
         self.assertFalse(cella.pm_succeeded("Success\nFailure [x]\n"))
 
+    def test_dbus_error_text(self):
+        tb = ("Traceback (most recent call last):\n  File \"x.py\", line 1, in f\n"
+              "ValueError: dev.local.oneback is part of cella: Settings > cella turns it off\n")
+        self.assertEqual(cella.dbus_error_text(tb),
+                         "dev.local.oneback is part of cella: Settings > cella turns it off")
+        self.assertEqual(cella.dbus_error_text("dbus.exceptions.DBusException: gone"), "gone")
+        self.assertEqual(cella.dbus_error_text("No such object"), "No such object")
+        self.assertEqual(cella.dbus_error_text(None), "unknown error")
+
 
 if __name__ == "__main__":
     unittest.main()

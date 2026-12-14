@@ -51,6 +51,9 @@ class DbusSessionManager(dbus.service.Object):
         self.watch_id = None
         self.idle_id = None
         self.idle_seconds = 0
+        # Commands using the session (install, remove): D-Bus name -> watch for its exit.
+        self.jobs = {}
+        self.bus = bus
         dbus.service.Object.__init__(self, bus, object_path)
         global _manager
         _manager = self
@@ -69,6 +72,32 @@ class DbusSessionManager(dbus.service.Object):
     @dbus.service.method("id.waydro.SessionManager", in_signature='', out_signature='b')
     def IsReady(self):
         return _ready
+
+    @dbus.service.method("id.waydro.SessionManager", in_signature='', out_signature='',
+                         sender_keyword="sender")
+    def Busy(self, sender):
+        """A command (install, remove) uses the session: no idle stop until it calls Idle or
+        exits. Several may use it at once; after the last one the session idles (_idle)."""
+        if sender in self.jobs:
+            return
+        if self.idle_id is not None:
+            GLib.source_remove(self.idle_id)
+            self.idle_id = None
+        # Called at once with the current owner, and with "" when the command exits.
+        self.jobs[sender] = self.bus.watch_name_owner(
+            sender, lambda owner, name=sender: owner or GLib.idle_add(self._job_done, name))
+
+    @dbus.service.method("id.waydro.SessionManager", in_signature='', out_signature='',
+                         sender_keyword="sender")
+    def Idle(self, sender):
+        self._job_done(sender)
+
+    def _job_done(self, name):
+        watch = self.jobs.pop(name, None)
+        if watch is not None:
+            watch.cancel()
+            self._idle()
+        return False  # also a GLib source
 
     def _arm(self, package):
         global foreground_request
@@ -110,22 +139,29 @@ class DbusSessionManager(dbus.service.Object):
         if action == "stop":
             self.package = None
             self.watch_id = None
-            # Read now: a change in Settings applies to the next app that closes.
-            idle = tools.cella.idle_seconds(tools.cella.read_setting("keep_running"),
-                                            tools.cella.read_setting("start_at_boot"))
-            if idle is None:
-                logging.info("{} is closed: keeping Android until it is stopped".format(package))
-                return False
-            if idle > 0:
-                logging.info("{} is closed: keeping Android for {} s".format(package, idle))
-                self.idle_seconds = idle
-                self.idle_id = GLib.timeout_add_seconds(idle, self._idle_stop)
-                return False
-            logging.info("Stopping session for {}".format(package))
-            do_stop(self.args, self.looper)
-            stop_container(quit_session=False)
+            logging.info("{} is closed".format(package))
+            self._idle()
             return False
         return True
+
+    def _idle(self):
+        """No app open and no command using the session: keep Android for keep_running s (the
+        countdown), until stopped, or stop now. An app or a command still using it decides later."""
+        if self.package is not None or self.jobs or self.idle_id is not None:
+            return
+        # Read now: a change in Settings applies the next time the session idles.
+        idle = tools.cella.idle_seconds(tools.cella.read_setting("keep_running"),
+                                        tools.cella.read_setting("start_at_boot"))
+        if idle is None:
+            logging.info("Nothing open: keeping Android until it is stopped")
+        elif idle > 0:
+            logging.info("Nothing open: keeping Android for {} s".format(idle))
+            self.idle_seconds = idle
+            self.idle_id = GLib.timeout_add_seconds(idle, self._idle_stop)
+        else:
+            logging.info("Nothing open: stopping the session")
+            do_stop(self.args, self.looper)
+            stop_container(quit_session=False)
 
     def _idle_stop(self):
         self.idle_id = None

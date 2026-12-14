@@ -2,6 +2,8 @@
 # (sfos/launcher/launcher-patch.py). Starts Android for it if it isn't running.
 [Unit]
 Description=Uninstall the Android app %i
+# A failed uninstall doesn't stay listed; the journal keeps its log.
+CollectMode=inactive-or-failed
 
 [Service]
 Type=oneshot

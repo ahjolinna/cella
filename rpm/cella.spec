@@ -109,6 +109,10 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 if [ $1 -ge 2 ]; then
     systemctl try-restart waydroid-container.service >/dev/null 2>&1 || :
 fi
+
+%posttrans
+# The launcher patch is mounted after the whole transaction, not in %post: a launcher update later
+# in the same transaction would find its file mounted over (rpm can't rename onto a mount point).
 # The launcher reads the patched copy when it next starts (reboot or home screen restart).
 # remount: an upgrade's patch may differ from the mounted one.
 %{_libexecdir}/cella/launcher-patch remount >/dev/null 2>&1 || :
@@ -185,6 +189,16 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
   app's installer, which Android refuses (SecurityException) for apps another store installed,
   so nothing was removed. cella's own apps (microG, Aurora, F-Droid, OneBack, keyboard) are left
   to Settings > cella.
+- `cella install` and `cella remove` start the session's user unit when Android isn't running, as
+  `cella launch` does, instead of running the session in their own process. One in the launcher's
+  uninstall unit could be killed at its timeout with an app open, and an app opened meanwhile was
+  stopped with it. The session counts them as busy (new Busy/Idle) and idles after the last one
+  as after an app closes (keep_running), so commands at once and apps opened meanwhile keep it.
+- Two commands at once no longer freeze Android under each other: every one calls Unfreeze, and
+  only one that found Android frozen freezes it again (RefreezeAfter skips that if another thawed).
+- The launcher patch is mounted in %posttrans, after the whole transaction: in %post, a launcher
+  update later in the same transaction would have failed on the mount point. launcher-patch runs
+  one at a time (lock), `check` handles a missing file, failed cella-remove@ units aren't kept.
 
 * Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-25
 - Uninstall from the app grid works for cella's apps. The launcher sent it to Jolla's installation

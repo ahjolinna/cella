@@ -16,6 +16,7 @@ mounted and the launcher stays stock.
 
   launcher-patch mount | umount | remount | check
 """
+import fcntl
 import os
 import re
 import subprocess
@@ -24,6 +25,8 @@ import sys
 TARGET = "/usr/share/lipstick-jolla-home-qt5/launcher/Launcher.qml"
 COPY_DIR = "/run/cella/launcher"
 COPY = COPY_DIR + "/Launcher.qml"
+# The boot unit and rpm's scriptlets may run it at once: one at a time.
+LOCK = "/run/cella/launcher-patch.lock"
 
 MARK = "// cella: a patched copy, mounted by cella-launcher.service (/usr/libexec/cella/launcher-patch)\n"
 CALL = 'installationHandler.call("removePackageByDesktopFile", desktopFile)'
@@ -77,7 +80,8 @@ def booted():
         init, root = os.stat("/proc/1/root"), os.stat("/")
     except OSError:
         return False
-    return os.path.isdir("/run/systemd/system") and (init.st_dev, init.st_ino) == (root.st_dev, root.st_ino)
+    same_root = (init.st_dev, init.st_ino) == (root.st_dev, root.st_ino)
+    return same_root and os.path.isdir("/run/systemd/system")
 
 
 def mount():
@@ -107,12 +111,26 @@ def mount():
 
 
 def umount():
-    while mounted():
+    for _ in range(8):  # stacked mounts, one per round
+        if not mounted():
+            return
         subprocess.run(["umount", TARGET], check=True)
+    print("launcher-patch: still mounted", file=sys.stderr)
+
+
+def lock():
+    """Held until the process exits."""
+    try:
+        os.makedirs(os.path.dirname(LOCK), mode=0o755, exist_ok=True)
+        fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return  # not root (check): nothing to serialize
+    fcntl.flock(fd, fcntl.LOCK_EX)
 
 
 def main(argv):
     command = argv[1] if len(argv) > 1 else ""
+    lock()
     if command == "mount":
         mount()
     elif command == "umount":
@@ -123,9 +141,13 @@ def main(argv):
     elif command == "check":
         if mounted():
             print("mounted")
-        else:
+            return 0
+        try:
             with open(TARGET, encoding="utf-8") as f:
                 print("fits" if patch_text(f.read()) is not None else "doesn't fit")
+        except OSError as e:
+            print("launcher-patch: {}: {}".format(TARGET, e), file=sys.stderr)
+            return 1
     else:
         print(__doc__.strip().splitlines()[-1].strip(), file=sys.stderr)
         return 2
