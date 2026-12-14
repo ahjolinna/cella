@@ -1,0 +1,154 @@
+From cc994f21567bd82c04640c99b715584d126895b3 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 18:40:05 +0200
+Subject: [PATCH] hwcomposer: a card for each app, and old cards frozen at once
+
+Single-window mode drew each frame into the window of the lowest task in
+it. An app opened over another (from a store's "Open", a link) was drawn
+inside the card of the app under it until that app's layers were gone,
+and only then got a card of its own.
+
+The frame now goes to Android's focused task when the frame draws it and
+it fills the screen, so a newly opened app has its own card from the
+transition's first frame. A task that doesn't fill the screen
+(WayDroidService's waydroid.translucent_tasks: a dialog like the
+installer's "Install?") still draws inside the window under it, as
+before.
+
+The card left behind is frozen from its last buffer at once. That buffer
+is SurfaceFlinger's client target, which it keeps drawing into: waiting
+up to 180 frames for a WMS snapshot file (which never came on the tablet)
+left the card showing the next app's opening animation, the "distorted
+preview", and the readback after the wait froze one of those frames. The
+WMS snapshot is still used when it is there first, and waited for only if
+the readback fails.
+
+Not in an image yet: cella's guest build 21, untested.
+---
+ hwcomposer/modes/single-window.cpp | 47 +++++++++++++++++++++++++++++-
+ hwcomposer/wayland-hwc.cpp         | 28 ++++++++++--------
+ 2 files changed, 62 insertions(+), 13 deletions(-)
+
+diff --git a/hwcomposer/modes/single-window.cpp b/hwcomposer/modes/single-window.cpp
+index 30b870e..463cdf8 100644
+--- a/hwcomposer/modes/single-window.cpp
++++ b/hwcomposer/modes/single-window.cpp
+@@ -45,6 +45,43 @@ window *single_window_mode_base::get_window(waydroid_hwc_composer_device_1 *pdev
+     }
+ }
+ 
++/* Android's focused task, when this frame draws it and it gets a card of its
++ * own: an app the user just opened (from the app grid, a store's "Open", a
++ * link) or switched to. The frame then goes to that task's window, so the app
++ * it opened over keeps its last frame from before the switch (frozen below)
++ * rather than the new app's opening animation, and the new app has its own
++ * card from the transition's first frame. Without this the frame went to the
++ * lowest task in it: a newly opened app was drawn inside the card of the app
++ * under it until that app's layers were gone.
++ *
++ * A task whose top activity doesn't fill the screen (WayDroidService's
++ * waydroid.translucent_tasks: a dialog like the installer's "Install?") gets
++ * no card: it stays drawn inside the window under it, the old rule
++ * (focused_task_shown_in). Caller holds windowsMutex. */
++static const layer_info *focused_card_layer(waydroid_hwc_composer_device_1 *pdev,
++                                            const std::vector<layer_info> &layers) {
++    std::string focused;
++    for (auto const &[tid, task] : pdev->display->tasks) {
++        if (task.focused) {
++            focused = tid;
++            break;
++        }
++    }
++    if (focused.empty() || pdev->display->task_closing(focused))
++        return nullptr;
++
++    char prop[PROPERTY_VALUE_MAX];
++    property_get("waydroid.translucent_tasks", prop, "");
++    if ((std::string(",") + prop + ",").find("," + focused + ",") != std::string::npos)
++        return nullptr;
++
++    for (const auto &info : layers) {
++        if (info.type == LayerSplitType::TID && info.tid == focused)
++            return is_blacklisted(pdev, info.aid, info.component) ? nullptr : &info;
++    }
++    return nullptr;
++}
++
+ int single_window_mode_base::setup_set(waydroid_hwc_composer_device_1* pdev, hwc_display_contents_1_t* contents) {
+     layer_infos.setup(pdev, contents->hwLayers, contents->numHwLayers);
+     return 0;
+@@ -61,7 +98,15 @@ int single_window_mode_base::cleanup_stale_windows(waydroid_hwc_composer_device_
+     auto first_tid_layer = std::find_if(layer_infos.container().cbegin(), layer_infos.container().cend(), [&](const auto& layer_info){
+         return layer_info.type == LayerSplitType::TID;
+     });
+-    if (first_tid_layer != layer_infos.container().cend()) {
++    if (const layer_info *focused = focused_card_layer(pdev, layer_infos.container())) {
++        target_layer_tid = focused->tid;
++        target_layer_aid = focused->aid;
++        pdev->display->shown_window_tid = target_layer_tid;
++        for (const auto &info : layer_infos.container()) {
++            if (info.type == LayerSplitType::TID)
++                pdev->display->shown_tids.insert(info.tid);
++        }
++    } else if (first_tid_layer != layer_infos.container().cend()) {
+         if (is_blacklisted(pdev, first_tid_layer->aid, first_tid_layer->component)) {
+             /* The (hidden) launcher is foreground: all open tasks are
+              * background cards now. Keep their windows alive as snapshots;
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 6769533..8c18a24 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -174,7 +174,8 @@ void snapshot_inactive_app_window(struct display *display, struct window *window
+         return;
+     }
+ 
+-    ALOGI("Making inactive window snapshot for %s", window->taskID.c_str());
++    if (window->snapshot_file_attempts == 0)
++        ALOGI("Making inactive window snapshot for %s", window->taskID.c_str());
+ 
+     auto old_buf = window->last_layer_buffer;
+ 
+@@ -196,15 +197,16 @@ void snapshot_inactive_app_window(struct display *display, struct window *window
+      * writes the file moments after the task defocuses, so wait for it; the
+      * card shows its last live frame in the meantime. */
+     bool from_file = load_task_snapshot_file(window, window->snapshot_buffer.get());
+-    if (!from_file && ++window->snapshot_file_attempts < kSnapshotFileWaitFrames) {
+-        window->snapshot_buffer = nullptr;
+-        return;
+-    }
+     if (!from_file) {
+-        /* No snapshot was ever written (no SnapshotController transition, or
+-         * the service is not running). Read the last buffer back as a last
+-         * resort, and only while its handle is still alive. */
+-        bool ok = handle_fds_alive(old_buf->handle);
++        /* No WMS snapshot yet: it comes after the focus change, if at all.
++         * Read the window's last buffer back now, on the first frame without
++         * it: in single-window mode that buffer is SurfaceFlinger's client
++         * target, and SurfaceFlinger draws its next frames into the same few
++         * buffers. Waiting left the card on a buffer SurfaceFlinger kept
++         * drawing in, so lipstick showed the next app's opening animation in
++         * the old app's card (the "distorted preview"), and the late readback
++         * froze one of those frames. */
++        bool ok = window->snapshot_file_attempts == 0 && handle_fds_alive(old_buf->handle);
+         if (ok) {
+             if (display->gtype == GrallocType::GRALLOC_ANDROID) {
+                 /* The EGL readback aborts in mapper.pixel on this gralloc. */
+@@ -214,10 +216,12 @@ void snapshot_inactive_app_window(struct display *display, struct window *window
+             }
+         }
+         if (!ok) {
+-            /* Leave the card on its last live buffer rather than painting
+-             * whatever the readback produced. */
++            /* Wait for the WMS snapshot instead; the card keeps its last
++             * live frame meanwhile. Never read back later: by then the
++             * buffer holds other frames. */
+             window->snapshot_buffer = nullptr;
+-            window->snapshot_unavailable = true;
++            if (++window->snapshot_file_attempts >= kSnapshotFileWaitFrames)
++                window->snapshot_unavailable = true;
+             return;
+         }
+     }
+-- 
+2.56.1
+
