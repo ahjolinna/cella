@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Alexander Waldemar Ahjolinna -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- The Sailfish OS app icon base: a circle with squared corners, one gradient, a flat white symbol. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 86 86">
+  <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0.3" y1="85.7" x2="85.7" y2="0.3"><stop offset="0" stop-color="#BF360C"/><stop offset="1" stop-color="#FFCC80"/></linearGradient></defs>
+  <path d="M1.723 0.3 L43 0.3 A42.7 42.7 0 0 1 85.7 43 L85.7 84.277 A1.423 1.423 0 0 1 84.277 85.7 L43 85.7 A42.7 42.7 0 0 1 0.3 43 L0.3 1.723 A1.423 1.423 0 0 1 1.723 0.3Z" fill="url(#g)"/>
+  <path d="M43 17.5 L65.084 30.25 L65.084 55.75 L43 68.5 L20.916 55.75 L20.916 30.25Z" fill="#fff" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M43 23.8 L59.628 33.4 L59.628 52.6 L43 62.2 L26.372 52.6 L26.372 33.4Z" fill="url(#g)" stroke="url(#g)" stroke-width="2" stroke-linejoin="round"/>
+  <g fill="#fff"><rect x="33.4" y="33.4" width="8" height="8" rx="2"/><rect x="33.4" y="44.6" width="8" height="8" rx="2"/><rect x="44.6" y="33.4" width="8" height="8" rx="2"/><rect x="44.6" y="44.6" width="8" height="8" rx="2"/></g>
+</svg>

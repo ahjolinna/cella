@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Alexander Waldemar Ahjolinna -->
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f3d63"/>
+      <stop offset="0.6" stop-color="#132a55"/>
+      <stop offset="1" stop-color="#2a1a4f"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.7" cy="0.33" r="0.5">
+      <stop offset="0" stop-color="#8fe0ff" stop-opacity="0.9"/>
+      <stop offset="0.35" stop-color="#3fb4ff" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#3fb4ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3aa6e8" stop-opacity="0.92"/>
+      <stop offset="1" stop-color="#1b3f94"/>
+    </linearGradient>
+    <linearGradient id="deck" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f3e3c3"/>
+      <stop offset="1" stop-color="#c9a670"/>
+    </linearGradient>
+    <linearGradient id="sail" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#bfe9ff"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="8" y="8" width="112" height="112" rx="26"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="8" y="8" width="112" height="112" fill="url(#sky)"/>
+    <rect x="8" y="8" width="112" height="112" fill="url(#glow)"/>
+    <circle cx="86" cy="42" r="8.5" fill="#eafaff"/>
+
+    <!-- The pier's posts, half in the water. -->
+    <g fill="#8b6a3e">
+      <rect x="18" y="70" width="5" height="34" rx="1.5"/>
+      <rect x="40" y="70" width="5" height="34" rx="1.5"/>
+      <rect x="62" y="70" width="5" height="34" rx="1.5"/>
+    </g>
+
+    <!-- The sea. -->
+    <path d="M0 82 Q12 77 24 82 T48 82 T72 82 T96 82 T120 82 T144 82 V128 H0 Z" fill="url(#sea)"/>
+    <path d="M18 98 q7 -3.5 14 0 t14 0" stroke="#a6e6ff" stroke-width="2.4" fill="none" stroke-linecap="round" opacity="0.75"/>
+    <path d="M66 108 q7 -3.5 14 0 t14 0" stroke="#a6e6ff" stroke-width="2.4" fill="none" stroke-linecap="round" opacity="0.55"/>
+
+    <!-- The deck. -->
+    <rect x="4" y="64" width="72" height="7" rx="2" fill="url(#deck)"/>
+    <g stroke="#a8844f" stroke-width="1.2" opacity="0.8">
+      <line x1="16" y1="64.5" x2="16" y2="70.5"/>
+      <line x1="30" y1="64.5" x2="30" y2="70.5"/>
+      <line x1="44" y1="64.5" x2="44" y2="70.5"/>
+      <line x1="58" y1="64.5" x2="58" y2="70.5"/>
+    </g>
+    <rect x="70" y="52" width="4" height="13" rx="1.5" fill="#8b6a3e"/>
+
+    <!-- A sail out on the water. -->
+    <path d="M100 48 L100 76 L84 76 Z" fill="url(#sail)"/>
+    <path d="M102 54 L102 76 L112 76 Z" fill="#eaf8ff" opacity="0.85"/>
+    <path d="M84 78 H113 L109 84 H88 Z" fill="#0e2240"/>
+  </g>
+</svg>

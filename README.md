@@ -2,6 +2,14 @@
 
 cella runs one Android app. It does not open the Lineage launcher, setup wizard, or browser.
 
+Page: <https://ahjolinna.github.io/cella/>
+
+> [!WARNING]
+> **cella was made with AI**: Claude (Anthropic), with a human testing every change on a real
+> tablet, the Galaxy Tab S6 Lite 2022 on Sailfish OS 5.3. Other devices are untested.
+> **Use at your own discretion.** cella is not made by, or affiliated with, the Waydroid
+> project or Jolla.
+
 This tree is a soft fork of Waydroid's host tools. The container, binder nodes, and image paths stay Waydroid's, including `/var/lib/waydroid` and the `id.waydro.Container` bus name. The upstream commit is in `UPSTREAM`. The license is GPL-3.0.
 
 ## Commands
