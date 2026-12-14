@@ -432,6 +432,23 @@ class DbusContainerManager(dbus.service.Object):
         return not tools.cella.home_in_front(result.stdout.decode(errors="replace"))
 
     @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='s', out_signature='')
+    def SyncTime(self, hour_format):
+        """Android's clock as Sailfish OS's: the host's time zone, and hour_format ("12" or "24",
+        the user's setting; "" leaves Android's). A frozen Android is left alone: the caller
+        thaws it, as for Android's settings."""
+        zone = tools.cella.time_zone(os.path.realpath(tools.cella.LOCALTIME))
+        script = tools.cella.time_script(zone, str(hour_format))
+        if not script:
+            return
+        result = helpers.lxc.attach_exec(self.args, ["/system/bin/sh", "-c", script])
+        if result is None or result.returncode != 0:
+            logging.info("Could not set Android's clock")
+        else:
+            logging.info("Android's clock: %s, %s", zone or "time zone unknown",
+                         hour_format + "-hour" if hour_format else "its own format")
+
+    @helpers.logging.log_exceptions
     @dbus.service.method("id.waydro.ContainerManager", in_signature='s', out_signature='b',
                          sender_keyword="sender", connection_keyword="conn")
     def RemoveApp(self, package, sender, conn):

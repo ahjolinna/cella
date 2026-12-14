@@ -145,6 +145,55 @@ def orientation_lock(read=None):
     return value if isinstance(value, str) and value else "dynamic"
 
 
+# Android's clock as Sailfish OS's (container_manager.SyncTime): the host's time zone, and the
+# user's 12- or 24-hour format. Android starts on GMT, with automatic time zone on and nothing to
+# detect a zone from, and with a 12-hour clock for its en-US locale. timed keeps the zone as the
+# localtime link in TIMED_DIR (/etc/localtime points at it) and replaces the link on a change.
+HOUR_FORMAT_KEY = "/sailfish/i18n/lc_timeformat24h"
+TIMED_DIR = "/var/lib/timed"
+LOCALTIME = "/etc/localtime"
+ZONEINFO_DIR = "/usr/share/zoneinfo/"
+_ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*")
+
+
+def hour_format(read=None):
+    """Sailfish OS's clock format, "24" or "12", or "" when none is set."""
+    if read is None:
+        read = _dconf_read
+    value = parse_gvariant(read(HOUR_FORMAT_KEY))
+    return value if value in ("12", "24") else ""
+
+
+def time_zone(target):
+    """The zone (e.g. "Europe/Helsinki") of the resolved localtime path, or "" when it is not a
+    zoneinfo file."""
+    if not target.startswith(ZONEINFO_DIR):
+        return ""
+    name = target[len(ZONEINFO_DIR):]
+    for variant in ("posix/", "right/"):
+        if name.startswith(variant):
+            name = name[len(variant):]
+    return name if _ZONE.fullmatch(name) else ""
+
+
+def time_script(zone, hour_format):
+    """Commands for Android's root shell that set its clock like Sailfish OS's, or "" for none.
+
+    Automatic time zone goes off, so nothing in Android changes the zone it is given. The zone is
+    set through AlarmManager (cmd alarm), which tells running apps; the format through the setting
+    and the broadcast Android's own Settings sends, which the status bar clock and apps follow.
+    """
+    commands = []
+    if _ZONE.fullmatch(zone or ""):
+        commands += ["settings put global auto_time_zone 0", "cmd alarm set-timezone " + zone]
+    if hour_format in ("12", "24"):
+        commands += ["settings put system time_12_24 " + hour_format,
+                     "am broadcast -a android.intent.action.TIME_SET --ei "
+                     "android.intent.extra.TIME_PREF_24_HOUR_FORMAT %d >/dev/null"
+                     % (1 if hour_format == "24" else 0)]
+    return "; ".join(commands)
+
+
 # The Sailfish OS keyboard for Android (tools/services/keyboard_manager.py, sfos/keyboard).
 # Qt::InputMethodHint bits the keyboard app sends (Maliit passes Qt's hints on).
 IMH_HIDDEN_TEXT = 0x1

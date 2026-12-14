@@ -889,6 +889,38 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(cella.ANY_APP_FRONT_SCRIPT in cella.APP_FRONT_SCRIPT)
         self.assertNotIn("$1", cella.ANY_APP_FRONT_SCRIPT)
 
+    def test_time_zone(self):
+        self.assertEqual(cella.time_zone("/usr/share/zoneinfo/Europe/Helsinki"), "Europe/Helsinki")
+        self.assertEqual(cella.time_zone("/usr/share/zoneinfo/posix/America/Argentina/Buenos_Aires"),
+                         "America/Argentina/Buenos_Aires")
+        self.assertEqual(cella.time_zone("/usr/share/zoneinfo/Etc/GMT+2"), "Etc/GMT+2")
+        self.assertEqual(cella.time_zone("/usr/share/zoneinfo/UTC"), "UTC")
+        # /etc/localtime not resolved to a zoneinfo file, or a name no shell may see
+        self.assertEqual(cella.time_zone("/var/lib/timed/localtime"), "")
+        self.assertEqual(cella.time_zone("/usr/share/zoneinfo/"), "")
+        self.assertEqual(cella.time_zone("/usr/share/zoneinfo/Europe/x;reboot"), "")
+        self.assertEqual(cella.time_zone("/usr/share/zoneinfo/../../etc/passwd"), "")
+
+    def test_time_script(self):
+        script = cella.time_script("Europe/Helsinki", "24")
+        self.assertEqual(script.split("; ")[:2], ["settings put global auto_time_zone 0",
+                                                  "cmd alarm set-timezone Europe/Helsinki"])
+        self.assertIn("settings put system time_12_24 24", script)
+        self.assertIn("TIME_PREF_24_HOUR_FORMAT 1 ", script)
+        self.assertIn("TIME_PREF_24_HOUR_FORMAT 0 ", cella.time_script("", "12"))
+        # nothing known: nothing to run; a bad zone is never passed on
+        self.assertEqual(cella.time_script("", ""), "")
+        self.assertEqual(cella.time_script("Europe/x;reboot", ""), "")
+        self.assertNotIn("alarm", cella.time_script("a b", "24"))
+        self.assertNotIn("time_12_24", cella.time_script("UTC", "13"))
+
+    def test_hour_format(self):
+        self.assertEqual(cella.hour_format(lambda key: "'24'"), "24")
+        self.assertEqual(cella.hour_format(lambda key: "'12'"), "12")
+        self.assertEqual(cella.hour_format(lambda key: ""), "")
+        self.assertEqual(cella.hour_format(lambda key: "'24h'"), "")
+        self.assertEqual(cella.hour_format(lambda key: "24"), "")
+
     def test_tools_config_stale(self):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)

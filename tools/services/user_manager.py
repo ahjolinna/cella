@@ -10,11 +10,13 @@ from pathlib import Path
 from contextlib import suppress
 from tools.interfaces import IUserMonitor
 from tools.interfaces import IPlatform
-from gi.repository import GLib
+from gi.repository import Gio, GLib
 import dbus
 
 stopping = False
 bus_signals = []
+# File monitors of the running session (the time zone), cancelled at stop.
+monitors = []
 
 
 def start(args, session, unlocked_cb=None):
@@ -162,6 +164,7 @@ def start(args, session, unlocked_cb=None):
                 platformService.settingsPutString(namespace, key, value)
             unlocked[0] = True
             apply_rotation(platformService)
+            sync_time()
 
         if auto_adb:
             with suppress(RuntimeError):
@@ -196,14 +199,14 @@ def start(args, session, unlocked_cb=None):
             platformService.settingsPutString(namespace, key, value)
         logging.info("Android's rotation follows the orientation lock: %s", lock)
 
-    def dconfChanged(prefix, paths, tag):
-        prefix, paths = str(prefix), [str(p) for p in paths]
-        rotation = unlocked[0] and tools.cella.dconf_change_covers(
-            tools.cella.ORIENTATION_LOCK_KEY, prefix, paths)
-        covers = tools.cella.dconf_change_covers(
-            tools.cella.SETTINGS_PATH + "live_covers", prefix, paths)
-        if not rotation and not covers:
-            return
+    def sync_time():
+        # Android's clock as Sailfish OS's: the host's time zone, the user's 12/24-hour format.
+        try:
+            tools.helpers.ipc.DBusContainerService().SyncTime(tools.cella.hour_format())
+        except dbus.DBusException as err:
+            logging.info("Could not set Android's clock: %s", err)
+
+    def on_running_android(work):
         # Android frozen after its last app (keep_running) would block this, the session's main
         # loop, on its first binder call: thaw it for the change, as `waydroid prop set` does.
         thaw = None
@@ -215,6 +218,28 @@ def start(args, session, unlocked_cb=None):
             logging.info("Android's state is unknown, not applying the change: %s", err)
             return
         try:
+            work()
+        finally:
+            if thaw is not None:
+                with suppress(dbus.DBusException):
+                    container.RefreezeAfter(thaw)
+
+    def dconfChanged(prefix, paths, tag):
+        prefix, paths = str(prefix), [str(p) for p in paths]
+        rotation = unlocked[0] and tools.cella.dconf_change_covers(
+            tools.cella.ORIENTATION_LOCK_KEY, prefix, paths)
+        covers = tools.cella.dconf_change_covers(
+            tools.cella.SETTINGS_PATH + "live_covers", prefix, paths)
+        clock = unlocked[0] and tools.cella.dconf_change_covers(
+            tools.cella.HOUR_FORMAT_KEY, prefix, paths)
+        if not rotation and not covers and not clock:
+            return
+
+        def apply():
+            if clock:
+                sync_time()
+            if not rotation and not covers:
+                return
             platformService = IPlatform.get_service(args)
             if not platformService:
                 return
@@ -225,10 +250,25 @@ def start(args, session, unlocked_cb=None):
                 value = tools.cella.live_covers_prop()
                 platformService.setprop(tools.cella.LIVE_COVERS_PROP, value)
                 logging.info("Android app covers: %s", "live" if value == "true" else "pictures")
-        finally:
-            if thaw is not None:
-                with suppress(dbus.DBusException):
-                    container.RefreezeAfter(thaw)
+        on_running_android(apply)
+
+    # timed replaces its localtime link when the time zone changes, by hand or from the network.
+    # One change brings several events: apply it once they settle.
+    zone_timer = [None]
+
+    def zone_settled():
+        zone_timer[0] = None
+        if unlocked[0]:
+            on_running_android(sync_time)
+        return False
+
+    def timedChanged(monitor, file, other, event):
+        if file.get_basename() != "localtime" and (other is None or
+                                                   other.get_basename() != "localtime"):
+            return
+        if zone_timer[0] is not None:
+            GLib.source_remove(zone_timer[0])
+        zone_timer[0] = GLib.timeout_add(500, zone_settled)
 
     def service_thread():
         while not stopping:
@@ -241,6 +281,13 @@ def start(args, session, unlocked_cb=None):
             dconfChanged, signal_name="Notify", dbus_interface="ca.desrt.dconf.Writer"))
     except dbus.DBusException as err:
         logging.info("Not following the orientation lock: %s", err)
+    try:
+        zone_monitor = Gio.File.new_for_path(tools.cella.TIMED_DIR).monitor_directory(
+            Gio.FileMonitorFlags.WATCH_MOVES, None)
+        zone_monitor.connect("changed", timedChanged)
+        monitors.append(zone_monitor)
+    except GLib.Error as err:
+        logging.info("Not following the time zone: %s", err)
 
     global stopping
     stopping = False
@@ -253,6 +300,8 @@ def stop(args):
     stopping = True
     while bus_signals:
         bus_signals.pop().remove()
+    while monitors:
+        monitors.pop().cancel()
     try:
         if args.userMonitorLoop:
             args.userMonitorLoop.quit()
