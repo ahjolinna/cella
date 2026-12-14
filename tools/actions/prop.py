@@ -9,15 +9,14 @@ def get(args):
 
         cm = tools.helpers.ipc.DBusContainerService()
         session = cm.GetSession()
-        if session["state"] == "FROZEN":
-            cm.Unfreeze()
+        thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
 
         ret = tools.helpers.props.get(args, args.key)
         if ret:
             print(ret)
 
-        if session["state"] == "FROZEN":
-            cm.Freeze()
+        if thaw is not None:
+            cm.RefreezeAfter(thaw)
     except (dbus.DBusException, KeyError):
         logging.error("WayDroid session is stopped")
 
@@ -27,12 +26,11 @@ def set(args):
 
         cm = tools.helpers.ipc.DBusContainerService()
         session = cm.GetSession()
-        if session["state"] == "FROZEN":
-            cm.Unfreeze()
+        thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
 
         tools.helpers.props.set(args, args.key, args.value)
 
-        if session["state"] == "FROZEN":
-            cm.Freeze()
+        if thaw is not None:
+            cm.RefreezeAfter(thaw)
     except (dbus.DBusException, KeyError):
         logging.error("WayDroid session is stopped")

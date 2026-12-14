@@ -21,6 +21,10 @@ images as a package, and the port's fresh install image); §1 again ~23:00 (the 
 
 ## 1. State
 
+**2026-12-14:** cella 1.6.3-24 (the review's race fixes, §2 "Threads and races") is built into the
+next install images, not on the tablet yet. Guest patch `frameworks/waydroid/0007` (rotation read
+when the watcher is set) waits for guest build 20. The tablet has build 19.
+
 **Since ~22:30 the tablet runs the fresh RELEASE install** (0.0.1.202612131730, no root key: I can't log
 in until the owner turns on developer mode and adds a key; the list below "checked 17:10" is the old
 install, gone). It is the **PRIVATE-DEBUG** zip after all (owner confirmed), so root SSH works over
@@ -168,14 +172,32 @@ cella launch ──► systemctl --user start cella-session.service ──► ce
                                                                     ▼
                           waydroid-container.service  = cella container start  (root)
                                   id.waydro.Container /ContainerManager
-                                  (Start, Stop, ForceStop, Freeze, Unfreeze, GetSession, AppAlive,
-                                   InstallBundledApps, HideLineageShell, GetAndroidInfo,
-                                   GetPrivilegedStore, SetPrivilegedStore)
+                                  (Start, Stop, ForceStop, Freeze, Unfreeze, RefreezeAfter,
+                                   GetSession, AppAlive, InstallBundledApps, HideLineageShell,
+                                   GetAndroidInfo, GetPrivilegedStore, SetPrivilegedStore,
+                                   Get/SetComponent(s), CheckComponentUpdate, Get/SetMicrogServices)
                                   │ LXC (/var/lib/waydroid/lxc), binder = /dev/puddlejumper…
                                   ▼
                           Android 17 guest (system.img + vendor.img, overlay /var/lib/waydroid/overlay)
                           host GPU via /vendor_extra (HALIUM_17), buffers to lipstick as android_wlegl
 ```
+
+**Threads and races** (the 2026-12-14 review, 1.6.3-24):
+
+- One process runs the session: the one that gets the bus name `id.waydro.Session` (atomic,
+  `do_not_queue`). Another `cella install`/`launch` that loses that race waits for its Android
+  (`wait_ready`) and stops only a session it owns (`stop_own`). A process never calls its own bus
+  name synchronously (25 s NoReply, see `session_manager._manager`).
+- The session's GLib default context runs every callback: D-Bus, libgbinder's binder calls (the
+  keyboard's too) and `GLib.idle_add`. The services' own threads only set up and wait. Their
+  loops are on the same default context, so they don't dispatch while the main loop runs.
+- The audio bridge has one thread per connection. `_connections` and `_stopped` go under `_lock`.
+- In the container service, D-Bus methods run on its main loop one at a time. store_manager's
+  downloads and InstallBundledApps run in threads: `_jobs` goes under `_lock`, and a pending APK
+  installs under `_install_lock`. A short thaw (prop, install, list, a dconf change) freezes
+  again with `RefreezeAfter(Unfreeze())`, which leaves Android thawed if another Unfreeze, such
+  as a launch, came in between.
+- The temporary APK copies in Android's `/data/waydroid_tmp` have one name per writer.
 
 **Host tools** (Python, `/usr/lib/waydroid/tools` when installed):
 

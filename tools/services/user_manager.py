@@ -206,12 +206,11 @@ def start(args, session, unlocked_cb=None):
             return
         # Android frozen after its last app (keep_running) would block this, the session's main
         # loop, on its first binder call: thaw it for the change, as `waydroid prop set` does.
-        frozen = False
+        thaw = None
         try:
             container = tools.helpers.ipc.DBusContainerService()
-            frozen = container.GetSession().get("state") == "FROZEN"
-            if frozen:
-                container.Unfreeze()
+            if container.GetSession().get("state") == "FROZEN":
+                thaw = container.Unfreeze()
         except dbus.DBusException as err:
             logging.info("Android's state is unknown, not applying the change: %s", err)
             return
@@ -227,9 +226,9 @@ def start(args, session, unlocked_cb=None):
                 platformService.setprop(tools.cella.LIVE_COVERS_PROP, value)
                 logging.info("Android app covers: %s", "live" if value == "true" else "pictures")
         finally:
-            if frozen:
+            if thaw is not None:
                 with suppress(dbus.DBusException):
-                    container.Freeze()
+                    container.RefreezeAfter(thaw)
 
     def service_thread():
         while not stopping:

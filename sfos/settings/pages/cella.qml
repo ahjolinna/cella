@@ -23,6 +23,9 @@ Page {
     property var fdroidState: ({})
     property var microgServices: ({})
     property var requested: ({})
+    // The request's own reply came: only a state read after it can end the request. One sent
+    // before it (the 1 s poll) still has the old state, and the switch stopped looking busy.
+    property var confirmed: ({})
     property var errors: ({})
     property bool sessionUp
     property bool androidReady
@@ -180,9 +183,13 @@ Page {
 
     function checkUpdate(name) {
         requested = setFlag(requested, name, true)
+        confirmed = setFlag(confirmed, name, false)
         errors = setFlag(errors, name, "")
         container.typedCall("CheckComponentUpdate", [{ "type": "s", "value": name }],
-                            function() { updateComponent(name) },
+                            function() {
+                                confirmed = setFlag(confirmed, name, true)
+                                updateComponent(name)
+                            },
                             function(error) {
                                 requested = setFlag(requested, name, false)
                                 errors = setFlag(errors, name, String(error))
@@ -214,7 +221,7 @@ Page {
                 auroraState = result
             else
                 fdroidState = result
-            if (result.state !== "working" && requested[name])
+            if (result.state !== "working" && requested[name] && confirmed[name])
                 requested = setFlag(requested, name, false)
         }, function() {})
     }
@@ -227,9 +234,13 @@ Page {
 
     function setComponent(name, enabled) {
         requested = setFlag(requested, name, true)
+        confirmed = setFlag(confirmed, name, false)
         errors = setFlag(errors, name, "")
         container.typedCall("SetComponent", [{ "type": "s", "value": name }, { "type": "b", "value": enabled }],
-                            function() { updateComponent(name) },
+                            function() {
+                                confirmed = setFlag(confirmed, name, true)
+                                updateComponent(name)
+                            },
                             function(error) {
                                 requested = setFlag(requested, name, false)
                                 errors = setFlag(errors, name, String(error))

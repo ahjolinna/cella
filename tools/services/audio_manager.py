@@ -27,11 +27,12 @@ _BUFFER = 65536
 _server = None
 _path = None
 _connections = set()
+_stopped = False  # with _lock: stop() ran, so a connection accepted just before it ends at once
 _lock = threading.Lock()
 
 
 def start(args, session):
-    global _server, _path
+    global _server, _path, _stopped
     path = tools.cella.pulse_bridge_socket(session["xdg_runtime_dir"])
     pulse = os.path.join(session["pulse_runtime_path"], "native")
     try:
@@ -46,6 +47,8 @@ def start(args, session):
     except OSError as err:
         logging.warning("Could not open the PulseAudio bridge for Android: %s", err)
         return
+    with _lock:
+        _stopped = False
     _server, _path = server, path
     identity = tools.cella.pulse_bridge_identity(os.getpid(), pwd.getpwuid(os.getuid()).pw_name)
     threading.Thread(target=_accept, args=(server, pulse, identity), name="pulse-bridge",
@@ -54,7 +57,7 @@ def start(args, session):
 
 
 def stop(args):
-    global _server, _path
+    global _server, _path, _stopped
     if _server is None:
         return
     with contextlib.suppress(OSError):
@@ -64,6 +67,7 @@ def stop(args):
         os.unlink(_path)
     _server = _path = None
     with _lock:
+        _stopped = True
         connections = list(_connections)
     for sock in connections:
         with contextlib.suppress(OSError):
@@ -93,8 +97,11 @@ def _accept(server, pulse, identity):
 def _bridge(client, pulse, identity, peer):
     upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     with _lock:
+        stopped = _stopped
         _connections.update((client, upstream))
     try:
+        if stopped:
+            return  # accepted while stop() ran: the finally below closes both
         upstream.connect(pulse)
         downstream = threading.Thread(target=_pump, args=(upstream, client), daemon=True)
         downstream.start()

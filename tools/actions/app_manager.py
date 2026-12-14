@@ -19,8 +19,7 @@ from gi.repository import GLib
 def _install_now(args):
     cm = tools.helpers.ipc.DBusContainerService()
     session = cm.GetSession()
-    if session["state"] == "FROZEN":
-        cm.Unfreeze()
+    thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
 
     tmp_dir = tools.config.session_defaults["waydroid_data"] + "/waydroid_tmp"
     os.makedirs(tmp_dir, exist_ok=True)
@@ -38,8 +37,8 @@ def _install_now(args):
     finally:
         os.remove(copy)
 
-    if session["state"] == "FROZEN":
-        cm.Freeze()
+    if thaw is not None:
+        cm.RefreezeAfter(thaw)
 
 def _desktop_entries():
     apps_dir = Path(tools.config.session_defaults["xdg_data_home"]) / "applications"
@@ -94,8 +93,7 @@ def remove(args):
 
         cm = tools.helpers.ipc.DBusContainerService()
         session = cm.GetSession()
-        if session["state"] == "FROZEN":
-            cm.Unfreeze()
+        thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
 
         platformService = IPlatform.get_service(args)
         if platformService:
@@ -105,8 +103,8 @@ def remove(args):
         else:
             logging.error("Failed to access IPlatform service")
 
-        if session["state"] == "FROZEN":
-            cm.Freeze()
+        if thaw is not None:
+            cm.RefreezeAfter(thaw)
     except dbus.DBusException:
         logging.error("WayDroid session is stopped")
 
@@ -239,8 +237,7 @@ def list(args):
 
         cm = tools.helpers.ipc.DBusContainerService()
         session = cm.GetSession()
-        if session["state"] == "FROZEN":
-            cm.Unfreeze()
+        thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
 
         platformService = IPlatform.get_service(args)
         if platformService:
@@ -254,8 +251,8 @@ def list(args):
         else:
             logging.error("Failed to access IPlatform service")
 
-        if session["state"] == "FROZEN":
-            cm.Freeze()
+        if thaw is not None:
+            cm.RefreezeAfter(thaw)
     except dbus.DBusException:
         logging.error("WayDroid session is stopped")
 

@@ -163,7 +163,14 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 - An update downloaded while Android started or stopped goes in the right place: staged when
   Android runs, into the overlay when it doesn't. The choice was made before the download.
 - The PulseAudio bridge ends a connection that Android leaves during the handshake at once. It
-  used to wait up to PulseAudio's authentication timeout.
+  used to wait up to PulseAudio's authentication timeout. A connection accepted while the bridge
+  stops ends too.
+- A short thaw of a frozen Android (a rotation-lock or covers change, `cella install`, `list`,
+  `prop`) freezes it again only if nothing else thawed it meanwhile: an app launched at that
+  moment was frozen under the user (container service: Unfreeze returns a number, RefreezeAfter).
+- Settings > cella: a component's switch stays busy until its request is under way. The 1 s poll
+  could answer with the state from before the request.
+- The keyboard bridge's thread doesn't start its loop after the session has stopped.
 
 * Sun Dec 13 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-23
 - The notification bridge drops two of Android's own notices that make no sense on this tablet and

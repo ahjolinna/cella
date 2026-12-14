@@ -1,0 +1,58 @@
+From 5a783275e5fd096b8e31c33bb92c46ae1592e897 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 03:30:58 +0200
+Subject: [PATCH] WayDroidService: publish the rotation current when the
+ watcher is set
+
+registerRotationWatcher published the rotation watchRotation returned,
+from a runnable posted after the watcher was in place. A rotation change
+in between posted its own value first, and the older one then overwrote
+it: the hwcomposer told lipstick the wrong way until the next turn. Read
+the rotation when the runnable runs instead.
+
+Not in an image yet: for cella's guest build 20.
+---
+ .../java/id/waydro/server/WayDroidService.java    | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/services/java/id/waydro/server/WayDroidService.java b/services/java/id/waydro/server/WayDroidService.java
+index 737cc08..018bddf 100644
+--- a/services/java/id/waydro/server/WayDroidService.java
++++ b/services/java/id/waydro/server/WayDroidService.java
+@@ -603,7 +603,7 @@ public class WayDroidService extends SystemService {
+      * OS's lipstick), whose status bar and gestures then turn with the app. */
+     private void registerRotationWatcher() {
+         try {
+-            int rotation = WindowManagerGlobal.getWindowManagerService().watchRotation(
++            WindowManagerGlobal.getWindowManagerService().watchRotation(
+                     new IRotationWatcher.Stub() {
+                         @Override
+                         public void onRotationChanged(int newRotation) {
+@@ -611,12 +611,23 @@ public class WayDroidService extends SystemService {
+                             BackgroundThread.getHandler().post(() -> publishRotation(newRotation));
+                         }
+                     }, Display.DEFAULT_DISPLAY);
+-            BackgroundThread.getHandler().post(() -> publishRotation(rotation));
++            /* The rotation as it is when this runs, not as watchRotation returned
++             * it: a change between the two is posted first, and the older value
++             * would then overwrite it until the next turn. */
++            BackgroundThread.getHandler().post(this::publishCurrentRotation);
+         } catch (RemoteException | RuntimeException e) {
+             Log.w(TAG, "Cannot follow the display rotation: " + e);
+         }
+     }
+ 
++    private void publishCurrentRotation() {
++        try {
++            publishRotation(WindowManagerGlobal.getWindowManagerService().getDefaultDisplayRotation());
++        } catch (RemoteException e) {
++            Log.w(TAG, "Cannot read the display rotation: " + e);
++        }
++    }
++
+     private static void publishRotation(int rotation) {
+         SystemProperties.set("waydroid.display_rotation", Integer.toString(rotation));
+     }
+-- 
+2.56.1
+

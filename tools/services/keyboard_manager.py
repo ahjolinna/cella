@@ -64,6 +64,8 @@ CONTEXT_PATH = "/com/meego/inputmethod/inputcontext"
 CONTEXT_INTERFACE = "com.meego.inputmethod.inputcontext1"
 
 stopping = False
+# stopping and the creation of args.keyboardLoop, between start's thread and stop().
+_loop_lock = threading.Lock()
 # CELLA_KEYBOARD_TRACE=1 in the session's environment logs each call between Android, this
 # service and maliit-server: names and text lengths only, never the text.
 TRACE = bool(os.environ.get("CELLA_KEYBOARD_TRACE"))
@@ -391,10 +393,15 @@ def start(args):
                     args.keyboardLoop.quit()
 
         local["object"] = service_manager.new_local_object(HOST_INTERFACE, response_handler)
-        args.keyboardLoop = GLib.MainLoop()
+        with _loop_lock:
+            if stopping:
+                return  # stop() came first: it had no loop to quit
+            args.keyboardLoop = GLib.MainLoop()
         binder_presence()
         status = service_manager.add_presence_handler(binder_presence)
         if status:
+            # A stop() between the check above and here quits a loop that isn't running yet,
+            # which GLib forgets. The thread is a daemon and ends with the session's process.
             args.keyboardLoop.run()
             service_manager.remove_handler(status)
         else:
@@ -412,9 +419,10 @@ def start(args):
 
 def stop(args):
     global stopping
-    stopping = True
-    try:
-        if args.keyboardLoop:
-            args.keyboardLoop.quit()
-    except AttributeError:
+    with _loop_lock:
+        stopping = True
+        loop = getattr(args, "keyboardLoop", None)
+    if loop is not None:
+        loop.quit()
+    else:
         logging.debug("Keyboard service is not even started")

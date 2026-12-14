@@ -130,6 +130,8 @@ class DbusContainerManager(dbus.service.Object):
         self.args = args
         self.looper = looper
         self._session_watch = None
+        # Unfreeze calls so far: RefreezeAfter freezes only if none came after its own.
+        self._thaws = 0
         dbus.service.Object.__init__(self, bus, object_path)
 
     def _watch_session(self, conn, sender, session):
@@ -183,11 +185,26 @@ class DbusContainerManager(dbus.service.Object):
         freeze(self.args)
 
     @helpers.logging.log_exceptions
-    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='')
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='u')
     def Unfreeze(self):
+        """Thaw Android. Returns this thaw's number, for RefreezeAfter."""
         if not actions.initializer.is_initialized(self.args):
             raise RuntimeError("Waydroid is not initialized")
         unfreeze(self.args)
+        self._thaws = (self._thaws + 1) & 0xFFFFFFFF
+        return dbus.UInt32(self._thaws)
+
+    @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='u', out_signature='b')
+    def RefreezeAfter(self, thaw):
+        """Freeze Android again after a short thaw (Unfreeze returned thaw), unless another
+        Unfreeze came since: an app launched meanwhile would freeze under it. True if frozen."""
+        if not actions.initializer.is_initialized(self.args):
+            raise RuntimeError("Waydroid is not initialized")
+        if int(thaw) != self._thaws:
+            return False
+        freeze(self.args)
+        return True
 
     @helpers.logging.log_exceptions
     @dbus.service.method("id.waydro.ContainerManager", in_signature='', out_signature='a{ss}')
