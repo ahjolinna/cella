@@ -27,7 +27,9 @@ if (box && typeof box.showModal === 'function') {
         img.src = link.href;
         img.alt = thumb.alt;
         caption.textContent = link.dataset.caption || thumb.alt;
+        box.classList.toggle('tall', link.classList.contains('tall'));
         box.showModal();
+        box.querySelector('figure').scrollTop = 0;
     }));
     box.addEventListener('click', event => {
         if (event.target === box || event.target.closest('.close'))
