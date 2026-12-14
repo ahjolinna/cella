@@ -5,8 +5,8 @@ cella runs one Android app. It does not open the Lineage launcher, setup wizard,
 Page: <https://ahjolinna.github.io/cella/>
 
 > [!WARNING]
-> **cella was made with AI**: Claude (Anthropic), with a human testing every change on a real
-> tablet, the Galaxy Tab S6 Lite 2022 on Sailfish OS 5.3. Other devices are untested.
+> **cella was made with AI**: started with Grok (xAI) and continued with Claude (Anthropic), with a
+> human testing every change on a real tablet, the Galaxy Tab S6 Lite 2022 on Sailfish OS 5.3. Other devices are untested.
 > **Use at your own discretion.** cella is not made by, or affiliated with, the Waydroid
 > project or Jolla.
 
