@@ -1,0 +1,9 @@
+# Uninstalls the Android app %i: the launcher's uninstall starts this for cella's apps
+# (sfos/launcher/launcher-patch.py). Starts Android for it if it isn't running.
+[Unit]
+Description=Uninstall the Android app %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cella app remove %i
+TimeoutStartSec=150

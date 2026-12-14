@@ -204,7 +204,7 @@ cella launch ──► systemctl --user start cella-session.service ──► ce
 | File | What |
 |---|---|
 | `tools/cella.py` | cella's own constants and helpers. It has the Sailfish detection and props, and the settings: dconf `/apps/cella/`, `read_setting`, `idle_seconds`, `forward_notifications_prop`. It also has the Android info and the Aurora release/allowlist helpers |
-| `tools/actions/app_manager.py` | `install`, `launch`: starts the session unit, waits for the session and Android's unlock, opens the app and exits once it is in front |
+| `tools/actions/app_manager.py` | `install`, `launch`, `remove`: starts the session unit, waits for the session and Android's unlock, opens the app and exits once it is in front. `install` and `remove` start a session of their own if none runs and stop it when the launcher entry changed (15 s at most) |
 | `tools/actions/session_manager.py` | the session. Its watchdog keeps Android `keep_running` s after the last app, or until stopped. It also has wait_ready/IsReady and forwards notifications |
 | `tools/actions/container_manager.py` | the root D-Bus service. Start mounts the rootfs, saves Android info, configures binder/LXC. It also holds the owner check (uid 0 or group `sailfish-system`) and runs the bundled-app install thread |
 | `tools/actions/store_manager.py` | Aurora switch: download → verify → overlay files; off = install as a data app first; after unlock `pm uninstall-system-updates` once |
@@ -219,6 +219,8 @@ cella launch ──► systemctl --user start cella-session.service ──► ce
 | `systemd/cella-session.service` | user unit, `ExecStart=/usr/bin/cella session`. The session lives here, not in the launcher's process |
 | `systemd/cella-boot.service` | user oneshot in `post-user-session.target.wants`; starts the session if dconf `start_at_boot` is true |
 | `systemd/cella-launch@.service` | user oneshot `cella launch %i` (Settings' "Android settings"/"OneBack settings" buttons) |
+| `systemd/cella-remove@.service` | user oneshot `cella app remove %i`, started by the patched launcher's uninstall |
+| `launcher/launcher-patch.py`, `launcher/cella-launcher.service` | `/usr/libexec/cella/launcher-patch` and a system oneshot before `systemd-user-sessions.service`: patches a copy of lipstick-jolla-home's `launcher/Launcher.qml` into /run/cella/launcher and bind-mounts it over the original, so the app grid's uninstall sends cella's entries (`~/.local/share/applications/waydroid.<pkg>.desktop`) to `cella-remove@<pkg>.service` instead of Jolla's installation handler (which refuses: "Android App Support not installed"). Patch doesn't fit exactly → nothing mounted, launcher stock. `%transfiletriggerun`/`in` on that file unmount before and remount after an rpm transaction that touches it (rename onto a mount point is EBUSY). `launcher-patch check` says mounted / fits / doesn't fit. The launcher reads it at start: after install, reboot or restart the home screen |
 | `settings/cella.json`, `settings/pages/cella.qml` | jolla-settings entry `system_settings/info/cella` (order 350, icon-m-android) and its page |
 | `gbinder/hybris.conf` | `/etc/gbinder.d/cella.conf` (puddlejumper nodes) |
 | `oneback/` | OneBack v1.7 + `tablet-landscape.patch`, built from source; `/usr/share/cella/apps/oneback.apk` |

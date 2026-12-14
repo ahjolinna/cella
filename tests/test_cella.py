@@ -933,5 +933,73 @@ class SessionProcessTest(unittest.TestCase):
             self.assertFalse(alive({"pid": "4243"}, root))
 
 
+_lspec = importlib.util.spec_from_file_location(
+    "cella_launcher_patch", pathlib.Path(__file__).resolve().parents[1] / "sfos" / "launcher" / "launcher-patch.py")
+launcher_patch = importlib.util.module_from_spec(_lspec)
+_lspec.loader.exec_module(launcher_patch)
+
+# The shape of the launcher's remorse component (written for this test, not Jolla's file).
+LAUNCHER_QML = """import QtQuick 2.6
+import Nemo.DBus 2.0
+
+Item {
+    Component {
+        id: remorseComponent
+
+        RemorsePopup {
+            property string desktopFile
+
+            function removePackageByDesktopFile() {
+                if (desktopFile !== "") {
+                    installationHandler.call("removePackageByDesktopFile", desktopFile)
+                    desktopFile = ""
+                }
+            }
+
+            DBusInterface {
+                id: installationHandler
+
+                service: "org.sailfishos.installationhandler"
+            }
+        }
+    }
+}
+"""
+
+
+class LauncherPatchTest(unittest.TestCase):
+    def test_patch_routes_cella_entries_first(self):
+        out = launcher_patch.patch_text(LAUNCHER_QML)
+        self.assertTrue(out.startswith(launcher_patch.MARK))
+        self.assertIn('cellaRemove(desktopFile) || installationHandler.call("removePackageByDesktopFile", '
+                      'desktopFile)', out)
+        self.assertEqual(out.count("id: cellaSystemd"), 1)
+        # Added beside the installation handler, at its indent.
+        self.assertIn("\n            function cellaRemove(file) {\n", out)
+        self.assertIn("\n            DBusInterface {\n                id: cellaSystemd\n", out)
+        self.assertLess(out.index("id: cellaSystemd"), out.index("id: installationHandler"))
+        self.assertEqual(out.count("{"), out.count("}"))
+        self.assertNotRegex(out, r"(?m)[ \t]+$")
+
+    def test_regex_takes_the_package_from_a_cella_entry(self):
+        out = launcher_patch.patch_text(LAUNCHER_QML)
+        js = re.search(r"var m = /(.*)/\.exec\(file\)", out).group(1)
+        pattern = re.compile(js.replace("\\/", "/"))
+        m = pattern.search("/home/defaultuser/.local/share/applications/waydroid.org.example.app.desktop")
+        self.assertEqual(m.group(1), "org.example.app")
+        self.assertIsNone(pattern.search("/usr/share/applications/waydroid.app.install.desktop"))
+        self.assertIsNone(pattern.search("/usr/share/applications/jolla-notes.desktop"))
+        self.assertIsNone(pattern.search("/home/u/.local/share/applications/waydroid.a;b.desktop"))
+
+    def test_no_patch_when_the_code_changed_or_is_patched(self):
+        self.assertIsNone(launcher_patch.patch_text(launcher_patch.patch_text(LAUNCHER_QML)))
+        self.assertIsNone(launcher_patch.patch_text(LAUNCHER_QML.replace("installationHandler.call", "x.call")))
+        twice = LAUNCHER_QML.replace('                    desktopFile = ""\n',
+                                     '                    installationHandler.call("removePackageByDesktopFile", '
+                                     'desktopFile)\n', 1)
+        self.assertIsNone(launcher_patch.patch_text(twice))
+        self.assertIsNone(launcher_patch.patch_text(LAUNCHER_QML.replace("id: installationHandler", "id: other")))
+
+
 if __name__ == "__main__":
     unittest.main()

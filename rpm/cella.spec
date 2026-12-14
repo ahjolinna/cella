@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    24
+Release:    25
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -79,12 +79,17 @@ install -d -m 755 %{buildroot}/home/waydroid
 install -d %{buildroot}%{_localstatedir}/lib
 ln -s /home/waydroid %{buildroot}%{_localstatedir}/lib/waydroid
 # The session's user units: the session itself, its start at login, app launches from Settings,
-# and the setup wizard's choices.
-for unit in cella-session.service cella-boot.service cella-launch@.service cella-setup.service; do
+# uninstalls from the launcher, and the setup wizard's choices.
+for unit in cella-session.service cella-boot.service cella-launch@.service cella-remove@.service cella-setup.service; do
     install -D -m 644 sfos/systemd/$unit %{buildroot}%{_prefix}/lib/systemd/user/$unit
 done
 install -d %{buildroot}%{_prefix}/lib/systemd/user/post-user-session.target.wants
 ln -s ../cella-boot.service %{buildroot}%{_prefix}/lib/systemd/user/post-user-session.target.wants/
+# The launcher's uninstall for cella's apps: a patched Launcher.qml, mounted at boot.
+install -D -m 755 sfos/launcher/launcher-patch.py %{buildroot}%{_libexecdir}/cella/launcher-patch
+install -D -m 644 sfos/launcher/cella-launcher.service %{buildroot}%{_unitdir}/cella-launcher.service
+install -d %{buildroot}%{_unitdir}/multi-user.target.wants
+ln -s ../cella-launcher.service %{buildroot}%{_unitdir}/multi-user.target.wants/
 install -D -m 644 sfos/pulse/xpolicy-cella.conf %{buildroot}%{_sysconfdir}/pulse/xpolicy.conf.d/cella.conf
 install -D -m 644 sfos/settings/cella.json %{buildroot}%{_datadir}/jolla-settings/entries/cella.json
 install -D -m 644 sfos/settings/pages/cella.qml %{buildroot}%{_datadir}/jolla-settings/pages/cella/cella.qml
@@ -104,15 +109,29 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 if [ $1 -ge 2 ]; then
     systemctl try-restart waydroid-container.service >/dev/null 2>&1 || :
 fi
+# The launcher reads the patched copy when it next starts (reboot or home screen restart).
+# remount: an upgrade's patch may differ from the mounted one.
+%{_libexecdir}/cella/launcher-patch remount >/dev/null 2>&1 || :
+systemctl start cella-launcher.service >/dev/null 2>&1 || :
 
 %preun
 if [ $1 -eq 0 ]; then
     systemctl stop waydroid-container.service >/dev/null 2>&1 || :
+    systemctl stop cella-launcher.service >/dev/null 2>&1 || :
+    %{_libexecdir}/cella/launcher-patch umount >/dev/null 2>&1 || :
 fi
 
 %postun
 systemctl daemon-reload || :
 systemctl-user daemon-reload >/dev/null 2>&1 || :
+
+%transfiletriggerun -- /usr/share/lipstick-jolla-home-qt5/launcher/Launcher.qml
+# rpm replaces a file by renaming over it, which fails on a mount point: unmount the patched copy
+# before a transaction that updates or removes the launcher's file, and mount it again after.
+%{_libexecdir}/cella/launcher-patch umount >/dev/null 2>&1 || :
+
+%transfiletriggerin -- /usr/share/lipstick-jolla-home-qt5/launcher/Launcher.qml
+%{_libexecdir}/cella/launcher-patch mount >/dev/null 2>&1 || :
 
 %files
 %license LICENSE
@@ -121,6 +140,10 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_bindir}/waydroid
 %{_prefix}/lib/waydroid
 %{_unitdir}/waydroid-container.service
+%{_unitdir}/cella-launcher.service
+%{_unitdir}/multi-user.target.wants/cella-launcher.service
+%dir %{_libexecdir}/cella
+%{_libexecdir}/cella/launcher-patch
 %config %{_sysconfdir}/pulse/xpolicy.conf.d/cella.conf
 %{_datadir}/dbus-1/system.d/id.waydro.Container.conf
 %{_datadir}/dbus-1/system-services/id.waydro.Container.service
@@ -134,6 +157,7 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_prefix}/lib/systemd/user/cella-session.service
 %{_prefix}/lib/systemd/user/cella-boot.service
 %{_prefix}/lib/systemd/user/cella-launch@.service
+%{_prefix}/lib/systemd/user/cella-remove@.service
 %{_prefix}/lib/systemd/user/cella-setup.service
 %{_prefix}/lib/systemd/user/post-user-session.target.wants/cella-boot.service
 %{_datadir}/jolla-settings/entries/cella.json
@@ -152,6 +176,15 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-25
+- Uninstall from the app grid works for cella's apps. The launcher sent it to Jolla's installation
+  handler, which refused ("Android App Support not installed"). cella-launcher.service mounts a
+  patched copy of the launcher's Launcher.qml at boot that sends cella's entries to
+  cella-remove@<package>.service; if the launcher changed so the patch doesn't fit, it mounts
+  nothing. File triggers unmount it around rpm transactions that update the launcher.
+- `cella app remove` starts Android when it isn't running and stops it again once the app's entry
+  is gone. It thaws a frozen session for the removal and freezes it again also when that fails.
+
 * Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-24
 - `cella install` and `cella launch` wait for a session that another process is still starting,
   and leave that session running: an install could go to an Android that wasn't up yet, then stop

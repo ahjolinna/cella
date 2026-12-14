@@ -87,14 +87,11 @@ def install(args):
         return
     _install_now(args)
 
-def remove(args):
+def _remove_now(args):
+    cm = tools.helpers.ipc.DBusContainerService()
+    session = cm.GetSession()
+    thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
     try:
-        tools.helpers.ipc.DBusSessionService()
-
-        cm = tools.helpers.ipc.DBusContainerService()
-        session = cm.GetSession()
-        thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
-
         platformService = IPlatform.get_service(args)
         if platformService:
             ret = platformService.removeApp(args.PACKAGE)
@@ -102,11 +99,48 @@ def remove(args):
                 logging.error("Failed to uninstall package: {}".format(args.PACKAGE))
         else:
             logging.error("Failed to access IPlatform service")
-
+    finally:
         if thaw is not None:
             cm.RefreezeAfter(thaw)
+
+def remove(args):
+    # The launcher's uninstall (sfos/launcher) runs this through cella-remove@<package>.service,
+    # also when Android isn't running: then it starts, removes the app and stops again.
+    try:
+        tools.helpers.ipc.DBusSessionService()
     except dbus.DBusException:
-        logging.error("WayDroid session is stopped")
+        logging.info("Starting cella to uninstall")
+
+        def remove_then_stop():
+            # As in install(): the launcher entry goes when Android reports the removal, which
+            # this process handles after this callback. Stop when it's gone, at most in 15 s.
+            entry = "waydroid.{}.desktop".format(args.PACKAGE)
+            try:
+                _remove_now(args)
+            except Exception:
+                tools.actions.session_manager.stop_own(args)
+                raise
+            if not tools.actions.session_manager.owns_session():
+                return  # another process started the session meanwhile: it stays
+            deadline = time.monotonic() + 15
+
+            def stop_when_gone():
+                if entry in _desktop_entries() and time.monotonic() < deadline:
+                    return True
+                tools.actions.session_manager.stop(args)
+                return False
+
+            GLib.timeout_add(500, stop_when_gone)
+
+        tools.actions.session_manager.start(args, remove_then_stop, background=True)
+        return
+    if not tools.actions.session_manager.wait_ready():
+        logging.error("The cella session did not get ready")
+        return
+    try:
+        _remove_now(args)
+    except dbus.DBusException:
+        logging.error("The cella session stopped")
 
 def maybeLaunchLater(args, launchNow):
     try:

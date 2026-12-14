@@ -1,0 +1,19 @@
+# The launcher's uninstall removes cella's Android apps: mounts a patched copy of the launcher's
+# Launcher.qml over it before the user session starts (sfos/launcher/launcher-patch.py). If the
+# launcher's code changed so the patch doesn't fit, it mounts nothing.
+[Unit]
+Description=Let the launcher uninstall cella's Android apps
+DefaultDependencies=no
+After=local-fs.target
+Before=systemd-user-sessions.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# No sandboxing options: the mount must be in the system's mount namespace, not a private one.
+ExecStart=/usr/libexec/cella/launcher-patch mount
+ExecStop=/usr/libexec/cella/launcher-patch umount
+
+[Install]
+WantedBy=multi-user.target
