@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    28
+Release:    29
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -180,6 +180,12 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-29
+- An app's card after another app was opened showed a mostly transparent, dotted picture: the
+  hwcomposer reads the card's last frame with the CPU, and Qualcomm's gralloc compressed it (UBWC).
+  vendor.gralloc.disable_ubwc=1 on Sailfish OS; the tools version (1.6.3-cella2) makes existing
+  installs rewrite their base props at the next start.
+
 * Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-28
 - Several Android apps at once, each with its card: opening an app from the app grid no longer
   force-stops the one opened before. The session runs while any Android app is in front
