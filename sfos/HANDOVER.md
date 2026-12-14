@@ -21,6 +21,42 @@ images as a package, and the port's fresh install image); §1 again ~23:00 (the 
 
 ## 1. State
 
+**2026-12-14 evening: several apps at once, the status bar, Android's clock.** The owner asked for
+each Android app to have its own card, and for Android's status bar clock to be right. Found on the
+tablet (cella 1.6.3-25, guest 19):
+
+- Opening an app from the app grid **force-stopped the app opened before** (session_manager `_arm`
+  called ForceStop on the session's one tracked package). Opening from inside Android (Aurora's
+  "Open", a link) skipped that, so it sometimes gave two cards.
+- Single-window mode drew each frame into the window of the **lowest** task in it: an app opened
+  over another was drawn inside the old app's card until the old app's layers were gone.
+- The old card kept SurfaceFlinger's client target, which SurfaceFlinger **keeps drawing into**: the
+  card showed the next app's opening animation (the owner's "distorted preview"). The WMS snapshot
+  meant to replace it is **never saved** on the tablet (no "Saved snapshot" in a whole session; every
+  early return in saveTaskSnapshot was silent), so cards waited 180 frames for it.
+- **Android's status bar shows in every app** that doesn't hide it (42 px, LineageOS's 28dp), not
+  only with the keyboard: Android 17's WMS registers `policy_control` without acting on it.
+  `cmd overlay fabricate` can't test a size (it takes int and colour types only).
+- Android's clock was **GMT, 12-hour**. `cmd alarm set-timezone` as root works at runtime (tested).
+
+Fixes, **on the tablet since 20:55** (owner's OK; cella 1.6.3-28, cella-oneback 1.6.3-28,
+cella-images 22-1, `rpm -V` clean, image hashes = out/'s). Checked there: Android up in 36 s, the
+status bar's inset frame is [0,0][0,0], `waydroid.translucent_tasks` is published, and SyncTime over
+D-Bus took Android from GMT/12-hour back to Europe/Helsinki/24-hour. The owner's tests of the cards
+are next:
+- cella **1.6.3-28** (f45399b, `rpm/out/`): no force-stop; the session runs while any app is in
+  front (ContainerManager.AnyAppOpen); ContainerManager.SyncTime sets the host's zone and the user's
+  12/24-hour format at Android's unlock and on every change. Also carries -26/-27 (launcher uninstall).
+- **Guest build 22** (`logs/build-22.log`): build 20 plus device/waydroid 0007 (status bar 0dp),
+  vendor/lineage 0004 (drops LineageOS's 28dp, which won over the device's: aapt2 links the static
+  overlays device first, LineageOS's no-rro after, and the last one wins; build 21 had 0007 without
+  it and still showed 28dp in framework-res), frameworks/waydroid 0008 (`waydroid.translucent_tasks`,
+  snapshot failures logged) and hardware/waydroid 0009 (frames go to Android's focused task's card
+  unless its top activity doesn't fill the screen; the old card is read back at once). Untested: the
+  CPU readback of the client target on this gralloc (a UBWC buffer would read back scrambled) and
+  the 0dp status bar. Check a build's status bar height with out/host's aapt2 `dump resources` on
+  framework-res.apk.
+
 **2026-12-14:** cella 1.6.3-24 (the review's race fixes, §2 "Threads and races") is built into the
 next install images, not on the tablet yet. Guest patch `frameworks/waydroid/0007` (rotation read
 when the watcher is set) waits for guest build 20. The tablet has build 19.
@@ -399,6 +435,11 @@ rebuild the package with the new number before the next image.
 
 ## 5. Traps (each one cost time)
 
+- **Test files bind-mounted over cella's installed files break the next `rpm -U`.** 2026-12-14 the
+  1.6.3-26 test copies (`/run/cella-test/fix26/*` over six files in `/usr/lib/waydroid/tools`) made
+  cella 1.6.3-28 fail with "cpio: rename failed - Directory not empty", after it had already written
+  the files before them: a half-installed package, still registered as the old version. Check
+  `grep /usr/lib/waydroid /proc/mounts` and unmount before installing; then `rpm -V` must be clean.
 - **Chum's python3-gbinder "1.3.1+git7" is gbinder-python 1.1.2, and it kills the session on
   notification images** (2026-12-13).
   - The symptom: `cella-session.service` died with SIGSEGV a few seconds after Android was ready.
