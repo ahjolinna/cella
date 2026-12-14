@@ -12,7 +12,9 @@ from tools.config.save import save
 #
 # Exported variables (internal configuration)
 #
-version = "1.6.3-cella1"
+# A new value makes the container manager rewrite the LXC config and the base props once
+# (tools.cella.tools_config_stale): change it whenever cella's boot props change.
+version = "1.6.3-cella2"
 tools_src = os.path.normpath(os.path.realpath(__file__) + "/../../..")
 
 # Keys saved in the config file (mostly what we ask in 'waydroid init')

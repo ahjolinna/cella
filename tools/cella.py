@@ -82,6 +82,12 @@ SAILFISH_RELEASE = "/etc/sailfish-release"
 SAILFISH_PROPS = {
     "persist.waydroid.multi_windows": "false",
     "persist.waydroid.no_background_subsurface": "true",
+    # Uncompressed graphics buffers (Qualcomm's gralloc; other grallocs don't read it). In
+    # single-window mode the hwcomposer freezes an app's card by reading SurfaceFlinger's last
+    # frame with the CPU (hardware/waydroid 0009), and a UBWC-compressed buffer read that way is
+    # noise: the card showed a mostly transparent picture with dotted rows. Formats that are UBWC
+    # by name (hardware video) stay compressed.
+    "vendor.gralloc.disable_ubwc": "1",
 }
 
 
