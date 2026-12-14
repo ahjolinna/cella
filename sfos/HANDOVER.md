@@ -57,6 +57,15 @@ are next:
   the 0dp status bar. Check a build's status bar height with out/host's aapt2 `dump resources` on
   framework-res.apk.
 
+**On the tablet since 23:35** (owner's OK): cella 1.6.3-29, cella-oneback 1.6.3-29, cella-images 23-1
+(`rpm -V` clean; build 23's hwcomposer is byte-identical to the module build the owner tested). The
+owner's card tests on 22 found the two traps in §5 (UBWC; gralloc buffers across the doze): 1.6.3-29
+sets vendor.gralloc.disable_ubwc=1 (in waydroid.prop with the other boot props; the tools version
+1.6.3-cella2 made the container manager rewrite it), build 23 adds hardware/waydroid 0010. Test edits
+removed: the hwcomposer overlay file and the prop line added to waydroid_base.prop by hand. Checked:
+Android up in 35 s, Europe/Helsinki, 24-hour, status bar 0dip. cella-images 22-1 is the rollback
+copy in the port's build/held/.
+
 **2026-12-14:** cella 1.6.3-24 (the review's race fixes, §2 "Threads and races") is built into the
 next install images, not on the tablet yet. Guest patch `frameworks/waydroid/0007` (rotation read
 when the watcher is set) waits for guest build 20. The tablet has build 19.
