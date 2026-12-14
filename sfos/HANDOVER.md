@@ -44,7 +44,7 @@ cella-images 22-1, `rpm -V` clean, image hashes = out/'s). Checked there: Androi
 status bar's inset frame is [0,0][0,0], `waydroid.translucent_tasks` is published, and SyncTime over
 D-Bus took Android from GMT/12-hour back to Europe/Helsinki/24-hour. The owner's tests of the cards
 are next:
-- cella **1.6.3-28** (f45399b, `rpm/out/`): no force-stop; the session runs while any app is in
+- cella **1.6.3-28** (0e38a30 + 83a58cc + 229f90f, `rpm/out/`): no force-stop; the session runs while any app is in
   front (ContainerManager.AnyAppOpen); ContainerManager.SyncTime sets the host's zone and the user's
   12/24-hour format at Android's unlock and on every change. Also carries -26/-27 (launcher uninstall).
 - **Guest build 22** (`logs/build-22.log`): build 20 plus device/waydroid 0007 (status bar 0dp),
@@ -435,6 +435,25 @@ rebuild the package with the new number before the next image.
 
 ## 5. Traps (each one cost time)
 
+- **Qualcomm's gralloc compresses Android's buffers (UBWC), and a CPU read of one is noise.**
+  2026-12-14 guest 22's first card after a second app opened showed a mostly transparent picture
+  with dotted rows ("Frozen card … from buffer readback": hardware/waydroid 0009 reads
+  SurfaceFlinger's client target with `cpu_render_to_pixels`). `vendor.gralloc.disable_ubwc=1` (read
+  by `libgrallocutils.so` when the allocator starts; the guest had 0) fixed it: the owner's
+  test of the same two apps gave clean cards. It is in SAILFISH_PROPS from 1.6.3-29, with the tools
+  version 1.6.3-cella2 so existing installs rewrite their base props. The WMS snapshot path still
+  saves nothing ("No snapshot of task N: no buffer": `getHardwareBuffer()` is null in-process).
+- **A card's last frame doesn't survive Android's doze; freeze cards before KEY_SLEEP.** 2026-12-14
+  (guest 22 + module builds 23-27-hwc): with compression off the first switch was clean, but cards
+  went transparent after switching through lipstick's switcher (Android sleeps there after ~0.5 s).
+  A debug build logged each frozen picture's content: the blank ones were "99% transparent, mean
+  0,0,0", read after Android woke from the gralloc buffer the card had before the doze. An app opened
+  from the grid as Android slept had drawn its splash into it instead (white), and one opened while
+  Android was awake drew its opening animation into the card in front. hardware/waydroid 0010:
+  `freeze_cards_for_doze` before KEY_SLEEP; a picked card (setFocusedTask) holds frames until its task
+  draws (≤1 s), a task created with no card on screen until it draws (≤3 s); held frames go to no
+  card and the cards freeze at the first. Owner 23:10: "it was clean"; holds end in 0.1-0.5 s. The
+  freeze log line now gives "(N% transparent, N% black)": ~100% transparent means a dead buffer.
 - **Test files bind-mounted over cella's installed files break the next `rpm -U`.** 2026-12-14 the
   1.6.3-26 test copies (`/run/cella-test/fix26/*` over six files in `/usr/lib/waydroid/tools`) made
   cella 1.6.3-28 fail with "cpio: rename failed - Directory not empty", after it had already written
