@@ -47,6 +47,11 @@ def arguments_launch(subparser):
     ret.add_argument("PACKAGE", help="Android package name")
     return ret
 
+def arguments_remove(subparser):
+    ret = subparser.add_parser("remove", help="uninstall one app")
+    ret.add_argument("PACKAGE", help="Android package name")
+    return ret
+
 def arguments_stop(subparser):
     return subparser.add_parser("stop", help="stop the app and the session")
 
@@ -180,6 +185,7 @@ def arguments():
     arguments_init(sub)
     arguments_install(sub)
     arguments_launch(sub)
+    arguments_remove(sub)
     arguments_stop(sub)
     arguments_status(sub)
     arguments_log(sub)

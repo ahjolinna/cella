@@ -73,6 +73,8 @@ def main():
             actions.app_manager.install(args)
         elif args.action == "launch":
             actions.app_manager.launch(args)
+        elif args.action == "remove":
+            actions.app_manager.remove(args)
         elif args.action == "session":
             actions.app_manager.host_session(args)
         elif args.action == "stop":

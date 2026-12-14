@@ -5,5 +5,5 @@ Description=Uninstall the Android app %i
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/cella app remove %i
+ExecStart=/usr/bin/cella remove %i
 TimeoutStartSec=150

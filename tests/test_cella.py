@@ -1001,5 +1001,36 @@ class LauncherPatchTest(unittest.TestCase):
         self.assertIsNone(launcher_patch.patch_text(LAUNCHER_QML.replace("id: installationHandler", "id: other")))
 
 
+
+class UnitCommandTest(unittest.TestCase):
+    """The units run cella verbs: each must be one cella's top-level parser has."""
+
+    ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+    def verbs(self):
+        text = (self.ROOT / "tools" / "helpers" / "arguments.py").read_text()
+        names = dict(re.findall(r'def arguments_(\w+)\(subparser\):\n\s+(?:ret = |return )'
+                                r'subparser\.add_parser\(\s*"([\w-]+)"', text))
+        body = text[text.index("def arguments():"):]
+        called = re.findall(r"^\s+arguments_(\w+)\(sub\)", body, re.M)
+        self.assertTrue(called)
+        return {names[c] for c in called}
+
+    def test_units_run_existing_verbs(self):
+        verbs = self.verbs()
+        self.assertIn("remove", verbs)
+        self.assertNotIn("app", verbs)
+        units = sorted((self.ROOT / "sfos").glob("*/*.service"))
+        commands = []
+        for unit in units:
+            for line in unit.read_text().splitlines():
+                m = re.match(r"Exec\w*=-?/usr/bin/cella\s+(\S+)", line)
+                if m:
+                    commands.append((unit.name, m.group(1)))
+        self.assertIn(("cella-remove@.service", "remove"), commands)
+        for name, verb in commands:
+            self.assertIn(verb, verbs, name)
+
+
 if __name__ == "__main__":
     unittest.main()

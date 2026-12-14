@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    25
+Release:    26
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -176,6 +176,11 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-26
+- The launcher's uninstall did nothing: cella-remove@.service ran `cella app remove`, and cella's
+  command line has no `app` group. New verb `cella remove <package>`, which the unit runs now.
+- A test checks that every unit's ExecStart uses a verb cella has.
+
 * Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-25
 - Uninstall from the app grid works for cella's apps. The launcher sent it to Jolla's installation
   handler, which refused ("Android App Support not installed"). cella-launcher.service mounts a
