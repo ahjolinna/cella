@@ -130,7 +130,8 @@ def lock():
 
 def main(argv):
     command = argv[1] if len(argv) > 1 else ""
-    lock()
+    if booted():
+        lock()  # not in an image build's chroot: it would leave the lock file in the image's /run
     if command == "mount":
         mount()
     elif command == "umount":

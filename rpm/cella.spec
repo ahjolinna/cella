@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    26
+Release:    27
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -180,6 +180,10 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-27
+- launcher-patch takes its lock only on a booted system: in an image build it left an empty
+  /run/cella/launcher-patch.lock in the image (hidden by /run's tmpfs at boot).
+
 * Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-26
 - The launcher's uninstall did nothing: cella-remove@.service ran `cella app remove`, and cella's
   command line has no `app` group. New verb `cella remove <package>`, which the unit runs now.
