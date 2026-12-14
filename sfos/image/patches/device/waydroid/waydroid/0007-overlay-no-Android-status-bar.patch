@@ -1,0 +1,43 @@
+From 72d7780d904437e11586f39f6993104e9e798533 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 18:40:04 +0200
+Subject: [PATCH] overlay: no Android status bar
+
+Sailfish OS shows its own status bar over every app, and Android's showed
+its clock, icons and battery again under it in every app that doesn't hide
+the bars itself: 28dp from LineageOS's overlay, 42 px on the tablet. cella
+set policy_control="immersive.full=*" to hide it, but Android 17's window
+manager registers that setting without acting on it.
+
+A height of 0 leaves the bar no room. LineageOS's no-rro overlay is linked
+after this one and would win: vendor/lineage 0004 drops its values.
+
+Not in an image yet: cella's guest build 22, untested.
+---
+ .../frameworks/base/core/res/res/values/dimens.xml | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+ create mode 100644 overlay/frameworks/base/core/res/res/values/dimens.xml
+
+diff --git a/overlay/frameworks/base/core/res/res/values/dimens.xml b/overlay/frameworks/base/core/res/res/values/dimens.xml
+new file mode 100644
+index 0000000..091c5a1
+--- /dev/null
++++ b/overlay/frameworks/base/core/res/res/values/dimens.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-License-Identifier: Apache-2.0
++
++     cella: no Android status bar. Sailfish OS shows its own over every app, and
++     Android's showed its clock, icons and battery again under it in every app
++     that doesn't hide the bars itself (28dp from LineageOS's overlay). The
++     settings policy_control="immersive.full=*" that hid it on older Android is
++     gone from Android 17's window manager.
++-->
++<resources>
++    <dimen name="status_bar_height_default">0dp</dimen>
++    <dimen name="status_bar_height_portrait">0dp</dimen>
++</resources>
+-- 
+2.56.1
+

@@ -1,0 +1,37 @@
+From ae4707602db6c837d0beb1b82622e8b8397e8af5 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:51:28 +0200
+Subject: [PATCH] overlay: leave the status bar height to the device
+
+The static overlays are linked device first, then LineageOS's, and the
+last one linked wins: no-rro's 28dp overrode a device's own status bar
+height. cella's device overlay sets 0dp (no Android status bar under
+Sailfish OS's). Without LineageOS's values a device's apply, over AOSP's
+24dp.
+
+Not in an image yet: cella's guest build 22, untested.
+
+Change-Id: Ice86d34e9e3d2db3b1330a6b0d03dc9f3ed39d9b
+---
+ .../no-rro/frameworks/base/core/res/res/values/dimens.xml  | 7 -------
+ 1 file changed, 7 deletions(-)
+
+diff --git a/overlay/no-rro/frameworks/base/core/res/res/values/dimens.xml b/overlay/no-rro/frameworks/base/core/res/res/values/dimens.xml
+index eb047e4..8060dfb 100644
+--- a/overlay/no-rro/frameworks/base/core/res/res/values/dimens.xml
++++ b/overlay/no-rro/frameworks/base/core/res/res/values/dimens.xml
+@@ -16,11 +16,4 @@
+ */
+ -->
+ <resources>
+-    <!-- The default height of the status bar used in {@link SystemBarUtils#getStatusBarHeight} to
+-         calculate the status bar height. -->
+-    <dimen name="status_bar_height_default">28dp</dimen>
+-    <!-- Height of the status bar in portrait.
+-         Do not read this dimen directly. Use {@link SystemBarUtils#getStatusBarHeight} instead.
+-         -->
+-    <dimen name="status_bar_height_portrait">28dp</dimen>
+ </resources>
+-- 
+2.56.1
+
