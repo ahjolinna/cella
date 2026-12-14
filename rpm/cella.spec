@@ -4,7 +4,7 @@
 # made the OneBack and keyboard APKs first).
 Name:       cella
 Version:    1.6.3
-Release:    27
+Release:    28
 Summary:    Android apps in their own windows, on Waydroid's container
 License:    GPL-3.0-or-later
 BuildArch:  noarch
@@ -180,6 +180,15 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 %{_datadir}/licenses/%{name}-oneback/LICENSE
 
 %changelog
+* Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-28
+- Several Android apps at once, each with its card: opening an app from the app grid no longer
+  force-stops the one opened before. The session runs while any Android app is in front
+  (ContainerManager.AnyAppOpen), not only the one opened last, so closing that one's card leaves
+  the others running. The cards themselves need guest build 21 (hwcomposer 0009).
+- Android's clock follows Sailfish OS's: the host's time zone and the 12/24-hour setting, when
+  Android starts and on every change (ContainerManager.SyncTime; the session watches timed's
+  localtime link and dconf). Android was on GMT with a 12-hour clock.
+
 * Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-27
 - launcher-patch takes its lock only on a booted system: in an image build it left an empty
   /run/cella/launcher-patch.lock in the image (hidden by /run's tmpfs at boot).
