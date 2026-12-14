@@ -1032,5 +1032,21 @@ class UnitCommandTest(unittest.TestCase):
             self.assertIn(verb, verbs, name)
 
 
+
+class RemoveTest(unittest.TestCase):
+    def test_cellas_own_apps_are_left_to_settings(self):
+        for package in ("dev.local.oneback", "cella.keyboard", "com.google.android.gms",
+                        "com.android.vending", "com.aurora.store", "org.fdroid.fdroid"):
+            self.assertTrue(cella.settings_managed(package), package)
+        self.assertFalse(cella.settings_managed("com.kanishka_developer.SketchPad"))
+
+    def test_pm_output(self):
+        self.assertTrue(cella.pm_succeeded("Success\n"))
+        self.assertTrue(cella.pm_succeeded("some warning\nSuccess\n"))
+        self.assertFalse(cella.pm_succeeded("Failure [DELETE_FAILED_INTERNAL_ERROR]\n"))
+        self.assertFalse(cella.pm_succeeded(""))
+        self.assertFalse(cella.pm_succeeded("Success\nFailure [x]\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -92,13 +92,12 @@ def _remove_now(args):
     session = cm.GetSession()
     thaw = cm.Unfreeze() if session["state"] == "FROZEN" else None
     try:
-        platformService = IPlatform.get_service(args)
-        if platformService:
-            ret = platformService.removeApp(args.PACKAGE)
-            if ret != 0:
-                logging.error("Failed to uninstall package: {}".format(args.PACKAGE))
-        else:
-            logging.error("Failed to access IPlatform service")
+        # The container manager runs pm as root: the guest's IPlatform.removeApp is refused for
+        # apps another store installed (container_manager.RemoveApp).
+        if not cm.RemoveApp(args.PACKAGE, timeout=120):
+            logging.error("Failed to uninstall package: {}".format(args.PACKAGE))
+    except dbus.DBusException as e:
+        logging.error("Could not uninstall {}: {}".format(args.PACKAGE, e.get_dbus_message()))
     finally:
         if thaw is not None:
             cm.RefreezeAfter(thaw)

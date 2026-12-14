@@ -806,6 +806,18 @@ def component_apps(component):
              "permissions": component.get("permissions")}]
 
 
+def settings_managed(package):
+    """cella's own apps: Settings > cella turns them on and off, `cella remove` leaves them."""
+    return package in BUNDLED_APPS or any(
+        app["package"] == package for c in COMPONENTS.values() for app in component_apps(c))
+
+
+def pm_succeeded(output):
+    """Whether `pm uninstall`'s output says it worked: its last line is "Success"."""
+    lines = output.strip().splitlines()
+    return bool(lines) and lines[-1].strip() == "Success"
+
+
 def github_release(releases, component=MICROG):
     """(version, [URL per app], [versionCode per app]) from the newest GitHub release that has
     every app's APK, or None. microG names its APKs <package>-<versionCode>.apk."""

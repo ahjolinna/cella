@@ -419,6 +419,34 @@ class DbusContainerManager(dbus.service.Object):
         return not tools.cella.home_in_front(result.stdout.decode(errors="replace"))
 
     @helpers.logging.log_exceptions
+    @dbus.service.method("id.waydro.ContainerManager", in_signature='s', out_signature='b',
+                         sender_keyword="sender", connection_keyword="conn")
+    def RemoveApp(self, package, sender, conn):
+        """Uninstall an Android app (`cella remove`, the launcher's uninstall). Device owner only.
+
+        Not the guest's IPlatform.removeApp: that first makes itself the app's installer
+        (setInstallerPackageName), which Android refuses with a SecurityException for an app
+        another store installed. Root's pm in the container may uninstall any app.
+        A frozen container isn't thawed here: the caller does that (and freezes it again)."""
+        if not _caller_is_owner(conn, sender):
+            raise RuntimeError("Only the device owner can uninstall apps")
+        package = str(package)
+        if not tools.cella.valid_package(package):
+            raise ValueError("invalid package name")
+        if tools.cella.settings_managed(package):
+            raise ValueError("{} is part of cella: Settings > cella turns it off".format(package))
+        result = helpers.lxc.attach_exec(self.args, ["/system/bin/pm", "uninstall", package],
+                                         capture=True)
+        if result is None:
+            return False
+        out = result.stdout.decode(errors="replace")
+        if not tools.cella.pm_succeeded(out):
+            detail = out.strip() or result.stderr.decode(errors="replace").strip()
+            logging.error("pm uninstall %s: %s", package, detail[-300:])
+            return False
+        return True
+
+    @helpers.logging.log_exceptions
     @dbus.service.method("id.waydro.ContainerManager", in_signature='s', out_signature='')
     def ForceStop(self, package):
         if not tools.cella.valid_package(package):

@@ -180,6 +180,11 @@ systemctl-user daemon-reload >/dev/null 2>&1 || :
 - The launcher's uninstall did nothing: cella-remove@.service ran `cella app remove`, and cella's
   command line has no `app` group. New verb `cella remove <package>`, which the unit runs now.
 - A test checks that every unit's ExecStart uses a verb cella has.
+- `cella remove` uninstalls through the container service's new RemoveApp (root's `pm uninstall`
+  in the container, device owner only). The guest's IPlatform.removeApp first makes itself the
+  app's installer, which Android refuses (SecurityException) for apps another store installed,
+  so nothing was removed. cella's own apps (microG, Aurora, F-Droid, OneBack, keyboard) are left
+  to Settings > cella.
 
 * Mon Dec 14 2026 ahjolinna <6993072+ahjolinna@users.noreply.github.com> - 1.6.3-25
 - Uninstall from the app grid works for cella's apps. The launcher sent it to Jolla's installation
