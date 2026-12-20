@@ -1097,5 +1097,259 @@ class RemoveTest(unittest.TestCase):
         self.assertEqual(cella.dbus_error_text(None), "unknown error")
 
 
+
+def load_screen_hold():
+    """services/screen_hold.py on its own, its `tools.cella` being the copy loaded above."""
+    import sys
+    tools = types.ModuleType("tools")
+    tools.cella = cella
+    saved = {name: sys.modules.get(name) for name in ("tools", "tools.cella")}
+    sys.modules.update({"tools": tools, "tools.cella": cella})
+    try:
+        path = _PATH.parent / "services" / "screen_hold.py"
+        spec = importlib.util.spec_from_file_location("cella_screen_hold", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+class FakeSignalMatch:
+    def __init__(self, bus, handler, rule):
+        self.bus, self.handler, self.rule, self.removed = bus, handler, rule, False
+
+    def remove(self):
+        self.removed = True
+        self.bus.receivers.remove(self)
+
+
+class FakeBus:
+    """The dbus-python calls ScreenHold makes: proxies without introspection, async calls,
+    signal receivers. The topmost-window query answers at once unless auto_reply is off."""
+
+    def __init__(self, topmost=0):
+        self.topmost = topmost
+        self.auto_reply = True
+        self.pending = []
+        self.calls = []
+        self.receivers = []
+
+    def add_signal_receiver(self, handler, signal_name=None, dbus_interface=None,
+                            bus_name=None, path=None):
+        match = FakeSignalMatch(self, handler, (signal_name, dbus_interface, bus_name, path))
+        self.receivers.append(match)
+        return match
+
+    def get_object(self, name, path, introspect=True):
+        if introspect:
+            raise AssertionError("ScreenHold must not introspect")
+        bus = self
+
+        class Proxy:
+            def get_dbus_method(self, method, interface):
+                def call(reply_handler=None, error_handler=None):
+                    if reply_handler is None or error_handler is None:
+                        raise AssertionError("ScreenHold must call asynchronously")
+                    bus.calls.append((name, path, interface, method))
+                    if method == "privateTopmostWindowProcessId":
+                        if bus.auto_reply:
+                            reply_handler(bus.topmost)
+                        else:
+                            bus.pending.append(reply_handler)
+                    else:
+                        reply_handler()
+                return call
+        return Proxy()
+
+    def emit_topmost(self, pid):
+        for match in list(self.receivers):
+            match.handler(pid)
+
+    def mce(self):
+        return [c[3] for c in self.calls if c[0] == "com.nokia.mce"]
+
+
+class FakeGLib:
+    def __init__(self):
+        self.timers = {}
+        self._next = 1
+
+    def timeout_add_seconds(self, seconds, callback):
+        timer, self._next = self._next, self._next + 1
+        self.timers[timer] = (seconds, callback)
+        return timer
+
+    def source_remove(self, timer):
+        del self.timers[timer]  # a KeyError means a timer removed twice or never added
+
+    def fire(self):
+        for timer, (seconds, callback) in list(self.timers.items()):
+            if not callback():
+                self.timers.pop(timer, None)
+
+
+ANDROID_PID = 4242
+
+
+class InContainerTest(unittest.TestCase):
+    def proc(self, entries):
+        root = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, root)
+        for pid, text in entries.items():
+            os.makedirs(os.path.join(root, str(pid)))
+            with open(os.path.join(root, str(pid), "cgroup"), "w") as f:
+                f.write(text)
+        return root
+
+    def test_cgroup_v1_lines(self):
+        proc = self.proc({7: "12:freezer:/lxc.payload.waydroid\n11:memory:/lxc.payload.waydroid\n"
+                             "1:name=systemd:/lxc.payload.waydroid\n"})
+        self.assertTrue(cella.in_container(7, proc))
+
+    def test_cgroup_v2_and_nested(self):
+        proc = self.proc({8: "0::/lxc.payload.waydroid\n", 9: "0::/lxc.payload.waydroid/system\n"})
+        self.assertTrue(cella.in_container(8, proc))
+        self.assertTrue(cella.in_container("9", proc))
+
+    def test_host_processes(self):
+        proc = self.proc({10: "0::/user.slice/user-100000.slice/session-2.scope\n",
+                          11: "12:freezer:/\n11:memory:/system.slice/cella-container.service\n",
+                          12: "0::/lxc.payload.waydroid2\n", 13: "0::/lxc.monitor.waydroid\n",
+                          14: ""})
+        for pid in (10, 11, 12, 13, 14):
+            self.assertFalse(cella.in_container(pid, proc), pid)
+
+    def test_no_process(self):
+        proc = self.proc({15: "0::/lxc.payload.waydroid\n"})
+        for pid in (0, -1, 16, "abc", None, "15/../15"):
+            self.assertFalse(cella.in_container(pid, proc), pid)
+
+
+class ScreenHoldTest(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_screen_hold()
+        self.glib = FakeGLib()
+        self.bus = FakeBus(topmost=ANDROID_PID)
+        self.factory_calls = 0
+
+        def factory():
+            self.factory_calls += 1
+            return self.bus
+        self.hold = self.mod.ScreenHold(factory, self.glib, in_container=lambda pid: pid == ANDROID_PID)
+
+    def test_android_in_front_pauses_and_renews(self):
+        self.hold.set_held(True)
+        self.assertEqual(self.bus.mce(), ["req_display_blanking_pause"])
+        self.assertEqual([s for s, _ in self.glib.timers.values()], [self.mod.RENEW_SECONDS])
+        self.assertLess(self.mod.RENEW_SECONDS, 60)  # mce ends a pause after 60 s
+        self.glib.fire()
+        self.glib.fire()
+        self.assertEqual(self.bus.mce(), ["req_display_blanking_pause"] * 3)
+        self.assertEqual(len(self.glib.timers), 1)
+        rule = self.bus.receivers[0].rule
+        self.assertEqual(rule, ("privateTopmostWindowProcessIdChanged", "org.nemomobile.compositor",
+                                "org.nemomobile.compositor", "/"))
+        call = [c for c in self.bus.calls if c[0] == "com.nokia.mce"][0]
+        self.assertEqual(call[1:3], ("/com/nokia/mce/request", "com.nokia.mce.request"))
+
+    def test_front_lost_and_back(self):
+        self.hold.set_held(True)
+        self.bus.emit_topmost(1)  # lipstick's home or another native app
+        self.assertEqual(self.bus.mce(), ["req_display_blanking_pause", "req_display_cancel_blanking_pause"])
+        self.assertEqual(self.glib.timers, {})
+        self.bus.emit_topmost(0)  # lock screen: still not Android
+        self.assertEqual(len(self.bus.mce()), 2)
+        self.bus.emit_topmost(ANDROID_PID)
+        self.assertEqual(self.bus.mce()[-1], "req_display_blanking_pause")
+        self.assertEqual(len(self.glib.timers), 1)
+        self.bus.emit_topmost(ANDROID_PID)  # same front again: no second pause or timer
+        self.assertEqual(len(self.bus.mce()), 3)
+        self.assertEqual(len(self.glib.timers), 1)
+
+    def test_release_cancels_and_unwatches(self):
+        self.hold.set_held(True)
+        match = self.bus.receivers[0]
+        self.hold.set_held(False)
+        self.assertEqual(self.bus.mce()[-1], "req_display_cancel_blanking_pause")
+        self.assertEqual(self.glib.timers, {})
+        self.assertTrue(match.removed)
+        self.assertEqual(self.bus.receivers, [])
+        self.bus.emit_topmost(ANDROID_PID)  # nobody listens any more
+        self.assertEqual(len(self.bus.mce()), 2)
+
+    def test_held_behind_the_home_screen_never_pauses(self):
+        self.bus.topmost = 1
+        self.hold.set_held(True)
+        self.assertEqual(self.bus.mce(), [])
+        self.assertEqual(self.glib.timers, {})
+        self.hold.set_held(False)
+        self.assertEqual(self.bus.mce(), [])  # nothing to cancel
+        self.assertEqual(self.bus.receivers, [])
+
+    def test_late_reply_after_release(self):
+        self.bus.auto_reply = False
+        self.hold.set_held(True)
+        self.hold.set_held(False)
+        self.bus.pending[0](ANDROID_PID)
+        self.assertEqual(self.bus.mce(), [])
+        self.assertEqual(self.glib.timers, {})
+
+    def test_late_reply_after_release_and_new_hold(self):
+        self.bus.auto_reply = False
+        self.hold.set_held(True)
+        self.hold.set_held(False)
+        self.hold.set_held(True)
+        for reply in self.bus.pending:
+            reply(ANDROID_PID)
+        self.assertEqual(self.bus.mce(), ["req_display_blanking_pause"])
+        self.assertEqual(len(self.glib.timers), 1)
+
+    def test_idempotent_and_reset(self):
+        self.hold.set_held(1)
+        self.hold.set_held(True)
+        self.assertEqual(len(self.bus.receivers), 1)
+        self.assertEqual(self.bus.mce(), ["req_display_blanking_pause"])
+        self.hold.reset()
+        self.hold.reset()
+        self.hold.set_held(False)
+        self.assertEqual(self.bus.mce(), ["req_display_blanking_pause", "req_display_cancel_blanking_pause"])
+        self.assertEqual(self.glib.timers, {})
+        self.assertEqual(self.factory_calls, 1)  # one bus for the service's life
+
+    def test_renew_after_cancel_stops_its_timer(self):
+        self.hold.set_held(True)
+        (seconds, renew), = self.glib.timers.values()
+        self.hold.set_held(False)
+        self.assertFalse(renew())
+        self.assertEqual(self.bus.mce()[-1], "req_display_cancel_blanking_pause")
+
+    def test_no_bus(self):
+        def broken():
+            raise self.mod.DBusException("no system bus")
+        hold = self.mod.ScreenHold(broken, self.glib, in_container=lambda pid: True)
+        with self.assertLogs(level="WARNING"):
+            hold.set_held(True)
+        self.assertEqual(self.glib.timers, {})
+        hold.set_held(False)
+        self.assertEqual(self.glib.timers, {})
+
+    def test_dbus_errors_are_logged(self):
+        class FailingBus(FakeBus):
+            def get_object(self, name, path, introspect=True):
+                raise mod.DBusException("name has no owner")
+        mod = self.mod
+        bus = FailingBus()
+        hold = mod.ScreenHold(lambda: bus, self.glib, in_container=lambda pid: True)
+        with self.assertLogs(level="WARNING"):
+            hold.set_held(True)
+        hold.set_held(False)
+        self.assertEqual(bus.receivers, [])
+
+
 if __name__ == "__main__":
     unittest.main()
