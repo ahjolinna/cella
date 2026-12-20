@@ -255,6 +255,7 @@ cella launch ──► systemctl --user start cella-session.service ──► ce
 | `tools/actions/store_manager.py` | Aurora switch: download → verify → overlay files; off = install as a data app first; after unlock `pm uninstall-system-updates` once |
 | `tools/helpers/apk.py` | pure-Python APK v2/v3 signature verifier (RSA PKCS#1 v1.5 + PSS) and binary-XML manifest reader. The tablet has no openssl or python cryptography |
 | `tools/services/*` | host services the guest calls (user/notification/clipboard/hardware managers) |
+| `tools/services/screen_hold.py` | in the container service: while Android holds the screen (IHardware.setScreenHold, frameworks/base 0002) and an Android card is lipstick's topmost window (`privateTopmostWindowProcessId` in the container's cgroup, `tools.cella.in_container`), an mce blanking pause renewed every 30 s. lipstick has no Wayland idle-inhibit, so the composer's inhibitor never reaches mce. Every Android stop, suspend and reboot drops it (the service outlives Android, so mce never sees the connection close) |
 | `tools/helpers/images.py` | the guest prop file. It includes `persist.waydroid.forward_notifications` |
 
 **Sailfish files** (`sfos/`):
@@ -401,6 +402,8 @@ applies them in folder order). "Image": the build that first had it, where the p
 | **frameworks/waydroid 0005** | don't front a home task (Settings' FallbackHome) when showing an app | 19 |
 | **frameworks/waydroid 0006** | no "Missing DMA-BUF support" notification (a hybris kernel has ION, no DMA-BUF heaps) | 19 |
 | **frameworks/base 0001** | no keyboard-layout notification for the host compositor's keyboard (wayland_keyboard) | 19 |
+| frameworks/base 0002 | DisplayContent tells the host when the default display's screen wake lock changes (Hardware.setScreenHold, background thread, also the first pass after a system_server start): the host keeps its display on during videos | — (overlay test 2026-12-20) |
+| frameworks/waydroid 0009 | `IHardware.setScreenHold` (oneway, code 8) + `Hardware.setScreenHold`, for frameworks/base 0002; an older host ignores it | — (overlay test 2026-12-20) |
 | device/waydroid 0001 | take the sensors from the host again (HIDL 1.0 in the device manifest + the stub gated by waydroid.stub_sensors_hal) | 13 |
 | device/waydroid 0002 | keep Android's volume at full (config_useFixedVolume): the host owns the volume | 15 |
 | device/waydroid 0003 | leave out Bluetooth, AudioFX, Seedvault and the like: memory on a 4 GB tablet | 16 |
