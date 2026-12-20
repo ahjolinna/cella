@@ -15,8 +15,11 @@ TRANSACTION_reboot = 4
 TRANSACTION_upgrade = 5
 TRANSACTION_upgrade2 = 6
 TRANSACTION_shutdownRequest = 7
+# cella: oneway, Android's window manager took (1) or dropped (0) its screen wake lock
+TRANSACTION_setScreenHold = 8
 
-def add_service(args, enableNFC, enableBluetooth, suspend, reboot, upgrade, shutdownRequest):
+def add_service(args, enableNFC, enableBluetooth, suspend, reboot, upgrade, shutdownRequest,
+                setScreenHold=None):
     helpers.drivers.loadBinderNodes(args)
     try:
         serviceManager = gbinder.ServiceManager("/dev/" + args.BINDER_DRIVER, args.SERVICE_MANAGER_PROTOCOL, args.BINDER_PROTOCOL)
@@ -63,6 +66,10 @@ def add_service(args, enableNFC, enableBluetooth, suspend, reboot, upgrade, shut
         elif code == TRANSACTION_shutdownRequest:
             arg1 = reader.read_string16()
             shutdownRequest(arg1)
+            local_response.append_int32(0)
+        elif code == TRANSACTION_setScreenHold and setScreenHold is not None:
+            status, arg1 = reader.read_int32()
+            setScreenHold(arg1 != 0)
             local_response.append_int32(0)
         else:
             return local_response, -99999 # Some error unknown to binder to force a RemoteException

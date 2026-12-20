@@ -1167,6 +1167,31 @@ def process_start_time(pid, proc="/proc"):
     return fields[19] if len(fields) > 19 else None
 
 
+# The cgroup LXC 4+ puts the container's processes in (lxc-start -n waydroid).
+CONTAINER_CGROUP = "lxc.payload.waydroid"
+
+
+def in_container(pid, proc="/proc"):
+    """True if process pid runs inside Android's container, by its cgroups (/proc/<pid>/cgroup,
+    readable for everyone). False for 0, a gone process or a host process.
+
+    lipstick names the topmost window's client by its host pid; for an Android card that is the
+    guest composer, which sits in the container's cgroup under v1 and v2 alike.
+    """
+    try:
+        if int(pid) <= 0:
+            return False
+        with open("{}/{}/cgroup".format(proc, int(pid))) as f:
+            lines = f.read().splitlines()
+    except (OSError, ValueError, TypeError):
+        return False
+    for line in lines:
+        path = line.split(":", 2)[-1]
+        if path == "/" + CONTAINER_CGROUP or path.startswith("/" + CONTAINER_CGROUP + "/"):
+            return True
+    return False
+
+
 def session_process_alive(session, proc="/proc"):
     """True while the process that started session (its "pid" and "pid_starttime") still runs.
 
