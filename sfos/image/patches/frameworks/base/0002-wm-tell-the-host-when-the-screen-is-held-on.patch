@@ -1,0 +1,67 @@
+From be24b45c4d90498ab8efc620a4ccb47edef2d6c8 Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 22:46:38 +0200
+Subject: [PATCH] wm: tell the host when the screen is held on
+
+DisplayContent sends the default display's screen wake lock to the host (Hardware.setScreenHold) whenever it changes, from a background thread, never under the global lock. The first pass after a system_server start sends it too, so the host drops a hold the old one never released.
+---
+ .../com/android/server/wm/DisplayContent.java | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index 6bf684c17..c8831fec2 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -265,6 +265,7 @@ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.logging.MetricsLogger;
+ import com.android.internal.logging.nano.MetricsProto.MetricsEvent;
++import com.android.internal.os.BackgroundThread;
+ import com.android.internal.os.IResultReceiver;
+ import com.android.internal.policy.TransitionAnimation;
+ import com.android.internal.protolog.ProtoLog;
+@@ -279,6 +280,7 @@ import com.android.server.wm.utils.RotationCache;
+ import com.android.server.wm.utils.WmDisplayCutout;
+ import com.android.window.flags.Flags;
+ 
++import id.waydro.waydroid.Hardware;
+ import vendor.waydroid.window.V1_2.IWaydroidWindow;
+ 
+ import java.io.PrintWriter;
+@@ -1137,6 +1139,8 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+ 
+     final HashMap<String, Boolean> mIdleInhibitMap = new HashMap<>();
+     private IWaydroidWindow mWaydroidWindow;
++    // cella: the screen hold last sent to the host (notifyHostScreenHold), null before the first.
++    private Boolean mHostScreenHold;
+ 
+     private final Consumer<WindowState> mApplySurfaceChangesTransaction = w -> {
+         if (w.mHasSurface) {
+@@ -1437,6 +1441,24 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+                 mHoldScreenWakeLock.release();
+             }
+         }
++        if (isDefaultDisplay && (mHostScreenHold == null || mHostScreenHold != hold)) {
++            mHostScreenHold = hold;
++            notifyHostScreenHold(hold);
++        }
++    }
++
++    /**
++     * cella: the host keeps its own display on while this wake lock is held. The composer's
++     * Wayland idle inhibitor (setIdleInhibit above) can't do it on Sailfish OS: lipstick has no
++     * idle-inhibit protocol, so mce would blank and lock the screen during a video. Posted off
++     * the global lock, since the first call looks the host service up; one thread keeps the
++     * order. Only the default display is the host's screen. mHostScreenHold starts null, so the
++     * first pass after a system_server (re)start also tells the host "no hold": the host outlives
++     * system_server and would otherwise keep a hold the old one never dropped.
++     */
++    private void notifyHostScreenHold(boolean hold) {
++        final Context context = mWmService.mContext;
++        BackgroundThread.getHandler().post(() -> Hardware.getInstance(context).setScreenHold(hold));
+     }
+ 
+     @Override
+-- 
+2.56.1
+

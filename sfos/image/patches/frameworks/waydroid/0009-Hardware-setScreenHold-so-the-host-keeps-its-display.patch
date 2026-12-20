@@ -1,0 +1,53 @@
+From 9ced99dd0ce8db5399920c5ae188d0bdd0ee84ef Mon Sep 17 00:00:00 2001
+From: ahjolinna <6993072+ahjolinna@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 22:46:38 +0200
+Subject: [PATCH] Hardware: setScreenHold, so the host keeps its display on
+
+A oneway IHardware call: Android's window manager took or dropped its screen wake lock. On Sailfish OS the host can't learn it from the composer: lipstick has no Wayland idle-inhibit.
+---
+ core/java/id/waydro/waydroid/Hardware.java  | 16 ++++++++++++++++
+ core/java/id/waydro/waydroid/IHardware.aidl |  3 +++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/core/java/id/waydro/waydroid/Hardware.java b/core/java/id/waydro/waydroid/Hardware.java
+index ec82d05..53bbb7e 100644
+--- a/core/java/id/waydro/waydroid/Hardware.java
++++ b/core/java/id/waydro/waydroid/Hardware.java
+@@ -152,6 +152,22 @@ public class Hardware {
+         return;
+     }
+ 
++    /**
++     * Tells the host whether Android holds the screen on (a window with FLAG_KEEP_SCREEN_ON
++     * shows), so it keeps its own display on meanwhile. Oneway: an older host ignores it.
++     */
++    public void setScreenHold(boolean hold) {
++        IHardware service = getService();
++        if (service == null) {
++            return;
++        }
++        try {
++            service.setScreenHold(hold);
++        } catch (RemoteException | RuntimeException e) {
++            Log.w(TAG, "setScreenHold: " + e.getLocalizedMessage());
++        }
++    }
++
+     public void shutdownRequest(String reason) {
+         IHardware service = getService();
+         if (service == null) {
+diff --git a/core/java/id/waydro/waydroid/IHardware.aidl b/core/java/id/waydro/waydroid/IHardware.aidl
+index ff1b27d..cd7d04d 100644
+--- a/core/java/id/waydro/waydroid/IHardware.aidl
++++ b/core/java/id/waydro/waydroid/IHardware.aidl
+@@ -25,4 +25,7 @@ interface IHardware {
+     void upgrade(String system_zip, int system_time, String vendor_zip, int vendor_time);
+     void upgrade2(String system_zip, long system_time, String vendor_zip, long vendor_time);
+     oneway void shutdownRequest(String reason);
++    // cella: the window manager took (true) or dropped (false) its screen wake lock, so the host
++    // can keep its own display on (Sailfish OS: lipstick has no Wayland idle-inhibit).
++    oneway void setScreenHold(boolean hold);
+ }
+-- 
+2.56.1
+
